@@ -3,72 +3,13 @@
  *
  * Tool group 1: agent/spawn, agent/list, agent/terminate, agent/status
  *
- * Phase 2: file-based state persistence to .buddy/agents/store.json
- * Real agent process spawning wired in Phase 4.
+ * Phase 4: wired into the real AgentManager (child_process.fork-based).
+ * The Phase 2 file-based store is replaced by live AgentManager state.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
-
-// ============================================================================
-// Storage
-// ============================================================================
-
-const STORE_DIR  = '.buddy/agents';
-const STORE_FILE = 'store.json';
-
-export type AgentType =
-  | 'coder' | 'tester' | 'reviewer' | 'architect'
-  | 'security' | 'devops' | 'researcher' | 'docs'
-  | 'frontend' | 'backend';
-
-export type AgentStatus = 'idle' | 'busy' | 'terminated';
-
-export interface AgentRecord {
-  id: string;
-  type: AgentType;
-  status: AgentStatus;
-  task?: string;
-  namespace?: string;
-  maxTokens: number;
-  metadata?: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-  taskCount: number;
-}
-
-interface AgentStore {
-  agents: Record<string, AgentRecord>;
-  version: string;
-}
-
-function storeDir(): string {
-  return resolve(STORE_DIR);
-}
-
-function storePath(): string {
-  return join(storeDir(), STORE_FILE);
-}
-
-function ensureDir(): void {
-  if (!existsSync(storeDir())) mkdirSync(storeDir(), { recursive: true });
-}
-
-function load(): AgentStore {
-  try {
-    if (existsSync(storePath())) {
-      return JSON.parse(readFileSync(storePath(), 'utf-8')) as AgentStore;
-    }
-  } catch { /* fall through */ }
-  return { agents: {}, version: '1.0.0' };
-}
-
-function save(store: AgentStore): void {
-  ensureDir();
-  writeFileSync(storePath(), JSON.stringify(store, null, 2), 'utf-8');
-}
+import { getAgentManager } from '../agents/index.js';
+import type { AgentType } from '../agents/types.js';
 
 // ============================================================================
 // Validation helpers
@@ -91,6 +32,27 @@ function assertString(value: unknown, field: string, maxLen = 1024): string {
   if (typeof value !== 'string') throw new Error(`${field} must be a string`);
   if (value.length > maxLen) throw new Error(`${field} exceeds max length ${maxLen}`);
   return value;
+}
+
+// ============================================================================
+// Helper — convert AgentState dates to ISO strings for JSON responses
+// ============================================================================
+
+function stateToResponse(state: import('../agents/types.js').AgentState) {
+  return {
+    id:             state.id,
+    type:           state.type,
+    status:         state.status,
+    role:           state.role,
+    currentTask:    state.currentTask,
+    namespace:      state.namespace,
+    pid:            state.pid,
+    completedTasks: state.completedTasks,
+    failedTasks:    state.failedTasks,
+    totalTokensUsed: state.totalTokensUsed,
+    startedAt:      state.startedAt.toISOString(),
+    lastActivityAt: state.lastActivityAt.toISOString(),
+  };
 }
 
 // ============================================================================
@@ -138,7 +100,7 @@ export const agentTools: MCPTool[] = [
       required: ['agentType'],
     },
     handler: async (input) => {
-      const inp = input as Record<string, unknown>;
+      const inp       = input as Record<string, unknown>;
       const type      = assertAgentType(inp.agentType);
       const task      = inp.task      != null ? assertString(inp.task, 'task', 4096) : undefined;
       const namespace = inp.namespace != null ? assertString(inp.namespace, 'namespace', 128) : undefined;
@@ -148,35 +110,9 @@ export const agentTools: MCPTool[] = [
         throw new Error('maxTokens must be between 256 and 32768');
       }
 
-      const store = load();
-      const id = `agent-${randomBytes(4).toString('hex')}`;
-      const now = new Date().toISOString();
-
-      const record: AgentRecord = {
-        id,
-        type,
-        status: task ? 'busy' : 'idle',
-        task,
-        namespace,
-        maxTokens,
-        metadata: inp.metadata as Record<string, unknown> | undefined,
-        createdAt: now,
-        updatedAt: now,
-        taskCount: task ? 1 : 0,
-      };
-
-      store.agents[id] = record;
-      save(store);
-
-      return {
-        id,
-        type,
-        status: record.status,
-        task,
-        namespace,
-        maxTokens,
-        startedAt: now,
-      };
+      const manager = getAgentManager();
+      const state   = await manager.spawn(type, task, { namespace, maxTokens });
+      return stateToResponse(state);
     },
     category: 'agent',
     tags: ['agent', 'lifecycle', 'spawn'],
@@ -189,13 +125,13 @@ export const agentTools: MCPTool[] = [
     name: 'agent/list',
     description:
       'List all Buddy agents and their current status. ' +
-      'Optionally filter by status (idle, busy, terminated) or type.',
+      'Optionally filter by status (spawning, idle, busy, error, terminated) or type.',
     inputSchema: {
       type: 'object',
       properties: {
         status: {
           type: 'string',
-          enum: ['idle', 'busy', 'terminated'],
+          enum: ['spawning', 'idle', 'busy', 'error', 'terminated'],
           description: 'Filter by agent status (optional)',
         },
         type: {
@@ -206,25 +142,17 @@ export const agentTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
-      const inp = input as Record<string, unknown>;
-      const store = load();
-      let agents = Object.values(store.agents);
-
-      if (inp.status) agents = agents.filter(a => a.status === inp.status);
-      if (inp.type)   agents = agents.filter(a => a.type   === inp.type);
+      const inp     = input as Record<string, unknown>;
+      const manager = getAgentManager();
+      const agents  = manager.listAgents({
+        status: inp.status as import('../agents/types.js').AgentStatus | undefined,
+        type:   inp.type   as AgentType | undefined,
+      });
 
       return {
-        agents: agents.map(a => ({
-          id: a.id,
-          type: a.type,
-          status: a.status,
-          task: a.task,
-          namespace: a.namespace,
-          taskCount: a.taskCount,
-          createdAt: a.createdAt,
-          updatedAt: a.updatedAt,
-        })),
-        total: agents.length,
+        agents: agents.map(stateToResponse),
+        total:  agents.length,
+        metrics: manager.getMetrics(),
       };
     },
     category: 'agent',
@@ -238,7 +166,7 @@ export const agentTools: MCPTool[] = [
     name: 'agent/terminate',
     description:
       'Terminate a running Buddy agent by ID. ' +
-      'Marks it as terminated and frees its resources.',
+      'Sends a graceful shutdown signal; force-kills after 2 s if needed.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -250,28 +178,24 @@ export const agentTools: MCPTool[] = [
       required: ['agentId'],
     },
     handler: async (input) => {
-      const inp = input as Record<string, unknown>;
+      const inp     = input as Record<string, unknown>;
       const agentId = assertString(inp.agentId, 'agentId', 64);
+      const manager = getAgentManager();
 
-      const store = load();
-      const agent = store.agents[agentId];
-
-      if (!agent) {
-        throw new Error(`Agent not found: ${agentId}`);
-      }
-      if (agent.status === 'terminated') {
+      const before = manager.getAgent(agentId);
+      if (!before) throw new Error(`Agent not found: ${agentId}`);
+      if (before.status === 'terminated') {
         return { agentId, status: 'terminated', message: 'Agent was already terminated' };
       }
 
-      agent.status    = 'terminated';
-      agent.updatedAt = new Date().toISOString();
-      save(store);
+      await manager.terminate(agentId);
+      const after = manager.getAgent(agentId);
 
       return {
         agentId,
-        type: agent.type,
-        status: 'terminated',
-        terminatedAt: agent.updatedAt,
+        type:          before.type,
+        status:        after?.status ?? 'terminated',
+        terminatedAt:  new Date().toISOString(),
       };
     },
     category: 'agent',
@@ -283,8 +207,7 @@ export const agentTools: MCPTool[] = [
   // --------------------------------------------------------------------------
   {
     name: 'agent/status',
-    description:
-      'Get detailed status and metrics for a specific agent by ID.',
+    description: 'Get detailed status and metrics for a specific agent by ID.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -296,28 +219,13 @@ export const agentTools: MCPTool[] = [
       required: ['agentId'],
     },
     handler: async (input) => {
-      const inp = input as Record<string, unknown>;
+      const inp     = input as Record<string, unknown>;
       const agentId = assertString(inp.agentId, 'agentId', 64);
+      const manager = getAgentManager();
+      const state   = manager.getAgent(agentId);
 
-      const store = load();
-      const agent = store.agents[agentId];
-
-      if (!agent) {
-        throw new Error(`Agent not found: ${agentId}`);
-      }
-
-      return {
-        id: agent.id,
-        type: agent.type,
-        status: agent.status,
-        task: agent.task,
-        namespace: agent.namespace,
-        maxTokens: agent.maxTokens,
-        metadata: agent.metadata,
-        taskCount: agent.taskCount,
-        createdAt: agent.createdAt,
-        updatedAt: agent.updatedAt,
-      };
+      if (!state) throw new Error(`Agent not found: ${agentId}`);
+      return stateToResponse(state);
     },
     category: 'agent',
     tags: ['agent', 'status'],

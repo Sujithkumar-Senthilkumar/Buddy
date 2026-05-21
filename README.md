@@ -46,8 +46,8 @@ Turns GitHub Copilot from a single AI assistant into a coordinated team of speci
 ## Project Status
 
 - [x] Phase 1 — MCP Server
-- [ ] Phase 2 — MCP Tools
-- [ ] Phase 3 — Router
+- [x] Phase 2 — MCP Tools
+- [x] Phase 3 — Router
 - [ ] Phase 4 — Agents
 - [ ] Phase 5 — Swarm
 - [ ] Phase 6 — Memory

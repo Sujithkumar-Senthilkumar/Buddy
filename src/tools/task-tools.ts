@@ -4,14 +4,17 @@
  * Tool group 6: tasks/create, tasks/list, tasks/status, tasks/cancel,
  *               tasks/assign, tasks/update, tasks/dependencies, tasks/results
  *
- * Phase 2: file-based persistence to .buddy/tasks/store.json
- * Real router + agent wiring in Phase 3/4.
+ * Phase 3: tasks/create now uses the real Router for automatic routing.
+ * tasks/list, tasks/status, tasks/cancel etc. read from the same store
+ * that TaskTracker writes.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
+import { getRouter } from '../router/router.js';
+import type { TaskType as RouterTaskType, TaskPriority as RouterPriority, AgentType as RouterAgentType } from '../router/types.js';
 
 // ============================================================================
 // Storage
@@ -138,42 +141,35 @@ export const taskTools: MCPTool[] = [
     handler: async (input) => {
       const inp         = input as Record<string, unknown>;
       const description = assertString(inp.description, 'description', 4096);
-      const type        = (VALID_TYPES.includes(inp.type as TaskType) ? inp.type : 'code') as TaskType;
+      const type        = (VALID_TYPES.includes(inp.type as TaskType) ? inp.type : undefined) as TaskType | undefined;
       const priority    = (VALID_PRIORITIES.includes(inp.priority as TaskPriority) ? inp.priority : 'medium') as TaskPriority;
       const assignTo    = inp.assignTo   != null ? assertString(inp.assignTo, 'assignTo') : undefined;
       const deps        = Array.isArray(inp.dependencies) ? (inp.dependencies as string[]) : [];
 
-      const store = load();
-      const id    = `task-${randomBytes(4).toString('hex')}`;
-      const now   = new Date().toISOString();
-
-      const record: TaskRecord = {
-        id,
-        description,
-        type,
-        priority,
-        status: 'pending',
-        assignedTo: assignTo,
-        dependencies: deps,
-        deadline: inp.deadline as string | undefined,
-        metadata: inp.metadata as Record<string, unknown> | undefined,
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      store.tasks[id] = record;
-      save(store);
+      // Phase 3: route through real router + task tracker
+      const router = getRouter();
+      const task   = router.routeAndEnqueue(description, {
+        type:     type as RouterTaskType | undefined,
+        priority: priority as RouterPriority,
+        metadata: { assignTo, dependencies: deps, deadline: inp.deadline },
+      });
 
       return {
-        id,
-        description,
-        type,
-        priority,
-        status: 'pending',
-        assignedTo: assignTo,
+        id:           task.id,
+        description:  task.description,
+        type:         task.type,
+        priority:     task.priority,
+        status:       task.status,
+        assignedTo:   assignTo,
         dependencies: deps,
-        createdAt: now,
-        routeNote: 'Task queued. Router wired in Phase 3.',
+        createdAt:    task.createdAt.toISOString(),
+        routeResult: {
+          agents:     task.routeResult?.agents,
+          useSwarm:   task.routeResult?.useSwarm,
+          topology:   task.routeResult?.topology,
+          confidence: task.routeResult?.confidence,
+          reason:     task.routeResult?.reason,
+        },
       };
     },
     category: 'tasks',
@@ -453,5 +449,92 @@ export const taskTools: MCPTool[] = [
     },
     category: 'tasks',
     tags: ['tasks', 'results'],
+  },
+
+  // --------------------------------------------------------------------------
+  // tasks/route  (Phase 3 — dry-run routing without creating a task)
+  // --------------------------------------------------------------------------
+  {
+    name: 'tasks/route',
+    description:
+      'Dry-run the router on a task description without creating a task. ' +
+      'Returns which agent(s) would be selected, confidence, and reason. ' +
+      'Useful for previewing routing decisions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        description: {
+          type: 'string',
+          maxLength: 4096,
+          description: 'Task description to route',
+        },
+        forceAgent: {
+          type: 'string',
+          enum: ['coder', 'tester', 'reviewer', 'architect', 'security', 'devops', 'researcher', 'docs', 'frontend', 'backend'],
+          description: 'Override: force a specific agent type',
+        },
+        minConfidence: {
+          type: 'number',
+          minimum: 0,
+          maximum: 1,
+          description: 'Minimum confidence threshold (default 0)',
+        },
+      },
+      required: ['description'],
+    },
+    handler: async (input) => {
+      const inp         = input as Record<string, unknown>;
+      const description = assertString(inp.description, 'description', 4096);
+
+      const router = getRouter();
+      const result = router.route(description, {
+        forceAgent:    inp.forceAgent    as RouterAgentType | undefined,
+        minConfidence: typeof inp.minConfidence === 'number' ? inp.minConfidence : undefined,
+      });
+
+      return {
+        agents:     result.agents,
+        useSwarm:   result.useSwarm,
+        topology:   result.topology,
+        confidence: result.confidence,
+        reason:     result.reason,
+        taskType:   result.taskType,
+      };
+    },
+    category: 'tasks',
+    tags: ['tasks', 'router', 'route'],
+  },
+
+  // --------------------------------------------------------------------------
+  // tasks/router-stats  (Phase 3 — bandit + router learning stats)
+  // --------------------------------------------------------------------------
+  {
+    name: 'tasks/router-stats',
+    description:
+      'Get router and bandit learning statistics: total routed, swarm vs single, ' +
+      'average confidence, top agents, and per-agent UCB1 stats.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+    handler: async () => {
+      const router      = getRouter();
+      const routerStats = router.getStats();
+      const banditState = router.getBanditStats();
+
+      return {
+        router: routerStats,
+        bandit: {
+          totalDecisions: banditState.totalDecisions,
+          // Include non-zero stats only
+          stats: Object.fromEntries(
+            Object.entries(banditState.stats)
+              .filter(([, v]) => v.total > 0)
+          ),
+        },
+      };
+    },
+    category: 'tasks',
+    tags: ['tasks', 'router', 'stats'],
   },
 ];
