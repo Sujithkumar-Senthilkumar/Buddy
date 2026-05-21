@@ -22,6 +22,7 @@
 
 import { getSystemPrompt, getAgentDefinition } from './types/index.js';
 import { getSonaManager } from '../intelligence/index.js';
+import { createProvider, getTokenOptimizer, AGENT_TASK_TYPE_MAP } from '../providers/index.js';
 import type {
   AgentType,
   AgentMessage,
@@ -76,62 +77,45 @@ function makeMsg<T>(type: AgentMessage['type'], payload: T): AgentMessage {
 /**
  * Execute a task for this agent type.
  *
- * STUB — returns a structured placeholder response.
- * Phase 11 replaces this with a real LLM provider call.
- *
- * The stub is intentionally informative so developers can see:
- * - which agent type handled it
- * - the system prompt that will be used
- * - the capabilities available
+ * Phase 11: calls the real ProviderManager (Copilot → Ollama failover).
+ *   - System prompt loaded from agent type definition
+ *   - SONA context injected as memory context (Phase 8)
+ *   - TaskType mapped from agent type for MultiModelRouter model selection
+ *   - Token optimizer trims SONA context to fit within budget
  */
 async function executeTask(payload: AgentTaskPayload): Promise<AgentResultPayload> {
-  const startMs = Date.now();
+  const startMs      = Date.now();
   const systemPrompt = getSystemPrompt(agentType);
+  const provider     = createProvider(process.env.BUDDY_PROVIDER);
+  const optimizer    = getTokenOptimizer();
+  const taskType     = AGENT_TASK_TYPE_MAP[agentType];  // e.g. 'coder' → 'code'
 
-  // ---- Phase 11 injection point ----
-  // Replace the block below with:
-  //
-  //   const provider = createProvider(process.env.BUDDY_PROVIDER ?? 'copilot')
-  //   const sonaCtx  = await getSonaManager().getContext(payload.description)
-  //   const response = await provider.complete({
-  //     system:    systemPrompt,
-  //     context:   sonaCtx,          // ← Phase 8 SONA patterns injected here
-  //     messages:  [{ role: 'user', content: payload.description }],
-  //     maxTokens: payload.maxTokens ?? 4096,
-  //   })
-  //   return {
-  //     taskId:     payload.taskId,
-  //     result:     response.content,
-  //     tokensUsed: response.usage.total,
-  //     durationMs: Date.now() - startMs,
-  //   }
-  // ----------------------------------
+  // Retrieve SONA patterns as context (Phase 8)
+  const rawContext = await getSonaManager().getContext(payload.description);
 
-  // Simulate minimal async processing time
-  await new Promise(resolve => setTimeout(resolve, 10));
+  // Trim SONA context to leave enough room for system prompt + task + response
+  const contextBudget = optimizer.computeContextBudget({
+    modelMaxTokens:     payload.maxTokens ?? 4096,
+    systemPromptTokens: optimizer.estimateTokens(systemPrompt),
+    taskTokens:         optimizer.estimateTokens(payload.description),
+    responseHeadroom:   1024,
+  });
+  const safeContext = rawContext
+    ? optimizer.trimContext(rawContext, contextBudget)
+    : undefined;
 
-  const capsList = definition.capabilities.map(c => `  • ${c}`).join('\n');
-
-  const result = [
-    `[${agentType.toUpperCase()} AGENT — ${agentId}]`,
-    ``,
-    `Task received: "${payload.description}"`,
-    namespace ? `Namespace: ${namespace}` : '',
-    ``,
-    `Agent role: ${definition.role}`,
-    `Capabilities:`,
-    capsList,
-    ``,
-    `System prompt loaded (${systemPrompt.length} chars).`,
-    ``,
-    `⚠️  LLM provider not yet connected (wired in Phase 11).`,
-    `    This is a Phase 4 stub response confirming the agent pipeline works.`,
-  ].filter(Boolean).join('\n');
+  const response = await provider.complete({
+    system:        systemPrompt,
+    context:       safeContext,
+    task:          payload.description,
+    taskType,
+    maxTokens:     payload.maxTokens ?? 4096,
+  });
 
   return {
     taskId:     payload.taskId,
-    result,
-    tokensUsed: 0,
+    result:     response.content,
+    tokensUsed: response.tokensUsed.total,
     durationMs: Date.now() - startMs,
   };
 }

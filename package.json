@@ -34,6 +34,8 @@
     "apache-arrow": "^21.1.0",
     "better-sqlite3": "^12.10.0",
     "express": "^5.2.1",
+    "ollama": "^0.6.3",
+    "openai": "^6.38.0",
     "ws": "^8.20.1",
     "zod": "^4.4.3"
   }
