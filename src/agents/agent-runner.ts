@@ -21,6 +21,7 @@
  */
 
 import { getSystemPrompt, getAgentDefinition } from './types/index.js';
+import { getSonaManager } from '../intelligence/index.js';
 import type {
   AgentType,
   AgentMessage,
@@ -91,10 +92,11 @@ async function executeTask(payload: AgentTaskPayload): Promise<AgentResultPayloa
   // Replace the block below with:
   //
   //   const provider = createProvider(process.env.BUDDY_PROVIDER ?? 'copilot')
+  //   const sonaCtx  = await getSonaManager().getContext(payload.description)
   //   const response = await provider.complete({
   //     system:    systemPrompt,
+  //     context:   sonaCtx,          // ← Phase 8 SONA patterns injected here
   //     messages:  [{ role: 'user', content: payload.description }],
-  //     context:   payload.context ?? [],
   //     maxTokens: payload.maxTokens ?? 4096,
   //   })
   //   return {
@@ -149,10 +151,35 @@ process.on('message', async (raw: unknown) => {
 
   if (msg.type === 'task') {
     const payload = msg.payload as AgentTaskPayload;
+
+    // ---- Phase 8: SONA trajectory recording ----
+    const sona         = getSonaManager();
+    const trajectoryId = sona.beginTrajectory(agentId, agentType, {
+      taskId:      payload.taskId,
+      description: payload.description,
+      namespace,
+    });
+
+    // Inject relevant past patterns as context hint
+    const sonaContext = await sona.getContext(payload.description);
+    if (sonaContext) {
+      sona.recordStep(trajectoryId, `SONA context injected (${sonaContext.length} chars)`, { reward: 0.1 });
+    }
+    // --------------------------------------------
+
     try {
+      sona.recordStep(trajectoryId, `starting task: ${payload.description}`, { reward: 0.0 });
+
       const resultPayload = await executeTask(payload);
+
+      sona.recordStep(trajectoryId, 'task completed', { reward: 0.8 });
+      await sona.endTrajectory(trajectoryId, 'success');
+
       send(makeMsg<AgentResultPayload>('result', resultPayload));
     } catch (err) {
+      sona.recordStep(trajectoryId, `error: ${err instanceof Error ? err.message : String(err)}`, { reward: -0.5 });
+      await sona.endTrajectory(trajectoryId, 'failure');
+
       const errPayload: AgentErrorPayload = {
         taskId:  payload.taskId,
         message: err instanceof Error ? err.message : String(err),

@@ -4,15 +4,15 @@
  * Tool group 9: worker/dispatch, worker/status, worker/cancel,
  *               worker/triggers, worker/detect-triggers, worker/results, worker/stats
  *
- * Workers are background tasks that run automatically.
- * Persisted to .buddy/workers/state.json
- * Real worker daemon wired in Phase 9.
+ * Phase 9: worker/dispatch now routes through the real HooksDaemon.
+ * File-based state retained for status/cancel/results lookups.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
+import { getHooksDaemon } from '../hooks/index.js';
 
 // ============================================================================
 // Storage
@@ -169,30 +169,55 @@ export const workerTools: MCPTool[] = [
         throw new Error(`Invalid workerType: ${workerType}. Valid: ${VALID_WORKER_TYPES.join(', ')}`);
       }
 
-      const state = load();
-      const id    = `worker-${randomBytes(4).toString('hex')}`;
-      const now   = new Date().toISOString();
+      const id  = `worker-${randomBytes(4).toString('hex')}`;
+      const now = new Date().toISOString();
 
+      // Register in file-based state so status/results can be queried later
+      const state = load();
       const record: WorkerRecord = {
         id,
         type:        workerType as WorkerType,
-        status:      'queued',
+        status:      'running',
         context:     inp.context as Record<string, unknown> | undefined,
         dispatchedAt: now,
         updatedAt:   now,
       };
-
       state.workers[id] = record;
       state.stats.totalDispatched++;
       state.stats.byType[workerType] = (state.stats.byType[workerType] ?? 0) + 1;
       save(state);
 
+      // Dispatch to real HooksDaemon — non-blocking, runs in background
+      const daemon = getHooksDaemon();
+      const workerCtx = inp.context as Record<string, unknown> | undefined;
+      daemon.dispatchWorker(workerType as WorkerType, {
+        file:     workerCtx?.['file'] as string | undefined,
+        taskId:   workerCtx?.['taskId'] as string | undefined,
+        metadata: workerCtx,
+      }).then(result => {
+        // Update file-based state with final result
+        const s = load();
+        const w = s.workers[id];
+        if (w) {
+          w.status      = result.success ? 'completed' : 'failed';
+          w.result      = result.output;
+          w.error       = result.error;
+          w.durationMs  = result.duration;
+          w.completedAt = result.completedAt;
+          w.updatedAt   = result.completedAt;
+          w.progress    = 100;
+          if (result.success) s.stats.completed++;
+          else                s.stats.failed++;
+          save(s);
+        }
+      }).catch(() => {/* worker errors are swallowed — best-effort */});
+
       return {
-        workerId: id,
-        type:     workerType,
-        status:   'queued',
+        workerId:    id,
+        type:        workerType,
+        status:      'running',
         dispatchedAt: now,
-        note: 'Worker queued. Real background execution available in Phase 9.',
+        note: 'Worker dispatched to real HooksDaemon (Phase 9). Use worker/status to poll.',
       };
     },
     category: 'worker',
@@ -390,11 +415,17 @@ export const workerTools: MCPTool[] = [
       properties: {},
     },
     handler: async () => {
-      const state   = load();
-      const workers = Object.values(state.workers);
+      const state        = load();
+      const workers      = Object.values(state.workers);
+      const daemonStatus = getHooksDaemon().getStatus();
 
       return {
         stats: state.stats,
+        daemon: {
+          running:            daemonStatus.running,
+          registeredWorkers:  daemonStatus.registeredWorkers,
+          scheduledWorkers:   daemonStatus.scheduledWorkers,
+        },
         recent: workers
           .sort((a, b) => new Date(b.dispatchedAt).getTime() - new Date(a.dispatchedAt).getTime())
           .slice(0, 10)

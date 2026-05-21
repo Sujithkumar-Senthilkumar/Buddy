@@ -4,14 +4,15 @@
  * Tool group 5: hooks/pre-edit, hooks/post-edit, hooks/pre-command, hooks/post-command,
  *               hooks/route, hooks/explain, hooks/metrics, hooks/list
  *
- * Phase 2: file-based hook event log at .buddy/hooks/state.json
- * Real hook daemon wired in Phase 9.
+ * Phase 9: handlers now route through the real HooksDaemon.
+ * File-based log retained for history/metrics fallback.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
+import { getHooksDaemon } from '../hooks/index.js';
 
 // ============================================================================
 // Storage
@@ -203,22 +204,31 @@ export const hooksTools: MCPTool[] = [
       const editType = (inp.editType as string | undefined) ?? 'modify';
       const context  = ((inp.context as Record<string, unknown> | undefined) ?? {});
 
-      const start = Date.now();
-      const state = load();
+      const daemon  = getHooksDaemon();
+      const results = await daemon.fireEvent('pre-edit', {
+        event: 'pre-edit',
+        file:  filePath,
+        agentId: context['agentId'] as string | undefined,
+        sessionId: context['sessionId'] as string | undefined,
+        metadata: { editType, ...context },
+      });
 
-      const event = recordEvent(state, 'pre-edit', filePath, { filePath, editType, ...context },
-        { allowed: true, guidance: 'proceed' }, Date.now() - start);
-      save(state);
+      const merged: Record<string, unknown> = {};
+      const warnings: string[] = [];
+      for (const r of results) {
+        if (r.additionalContext) Object.assign(merged, r.additionalContext);
+        if (r.output && typeof r.output === 'object') {
+          const ws = (r.output as Record<string, unknown>)['warnings'];
+          if (Array.isArray(ws)) warnings.push(...ws as string[]);
+        }
+      }
 
       return {
-        hookId:   event.id,
+        hooksRan: results.length,
         allowed:  true,
-        guidance: 'Proceed with edit. No blocking rules triggered.',
-        suggestions: [
-          'Consider running tests after this change.',
-          'Security review may be needed for auth-related files.',
-        ],
-        firedAt: event.firedAt,
+        warnings,
+        additionalContext: merged,
+        firedAt: new Date().toISOString(),
       };
     },
     category: 'hooks',
@@ -263,20 +273,28 @@ export const hooksTools: MCPTool[] = [
       const editSummary = inp.editSummary != null ? assertString(inp.editSummary, 'editSummary', 2048) : undefined;
       const context     = ((inp.context as Record<string, unknown> | undefined) ?? {});
 
-      const start = Date.now();
-      const state = load();
+      const daemon  = getHooksDaemon();
+      const results = await daemon.fireEvent('post-edit', {
+        event: 'post-edit',
+        file:  filePath,
+        agentId:   context['agentId']   as string | undefined,
+        sessionId: context['sessionId'] as string | undefined,
+        metadata:  { editSummary, linesChanged: inp.linesChanged, ...context },
+      });
 
-      const event = recordEvent(state, 'post-edit', filePath,
-        { filePath, editSummary, linesChanged: inp.linesChanged, ...context },
-        { workersScheduled: ['test-gap', 'security-audit'] },
-        Date.now() - start);
-      save(state);
+      const queued: string[] = [];
+      for (const r of results) {
+        if (r.output && typeof r.output === 'object') {
+          const wq = (r.output as Record<string, unknown>)['workersQueued'];
+          if (Array.isArray(wq)) queued.push(...wq as string[]);
+        }
+      }
 
       return {
-        hookId:           event.id,
-        workersScheduled: ['test-gap', 'security-audit'],
+        hooksRan:         results.length,
+        workersQueued:    [...new Set(queued)],
         memoryStored:     true,
-        firedAt:          event.firedAt,
+        firedAt:          new Date().toISOString(),
       };
     },
     category: 'hooks',
@@ -312,17 +330,31 @@ export const hooksTools: MCPTool[] = [
       const commandType = (inp.commandType as string | undefined) ?? 'terminal';
       const context     = ((inp.context as Record<string, unknown> | undefined) ?? {});
 
-      const start = Date.now();
-      const state = load();
+      const daemon  = getHooksDaemon();
+      const results = await daemon.fireEvent('pre-command', {
+        event:   'pre-command',
+        command,
+        agentId:   context['agentId']   as string | undefined,
+        sessionId: context['sessionId'] as string | undefined,
+        metadata:  { commandType, ...context },
+      });
 
-      const event = recordEvent(state, 'pre-command', command,
-        { command, commandType, ...context }, { allowed: true }, Date.now() - start);
-      save(state);
+      const merged: Record<string, unknown> = {};
+      const warnings: string[] = [];
+      for (const r of results) {
+        if (r.additionalContext) Object.assign(merged, r.additionalContext);
+        if (r.output && typeof r.output === 'object') {
+          const ws = (r.output as Record<string, unknown>)['warnings'];
+          if (Array.isArray(ws)) warnings.push(...ws as string[]);
+        }
+      }
 
       return {
-        hookId: event.id, allowed: true,
-        guidance: 'Command cleared to execute.',
-        firedAt: event.firedAt,
+        hooksRan:         results.length,
+        allowed:          true,
+        warnings,
+        additionalContext: merged,
+        firedAt:          new Date().toISOString(),
       };
     },
     category: 'hooks',
@@ -351,19 +383,22 @@ export const hooksTools: MCPTool[] = [
       const exitCode = typeof inp.exitCode === 'number' ? inp.exitCode : 0;
       const context  = ((inp.context as Record<string, unknown> | undefined) ?? {});
 
-      const start = Date.now();
-      const state = load();
-
-      const event = recordEvent(state, 'post-command', command,
-        { command, exitCode, ...context },
-        { recorded: true, success: exitCode === 0 },
-        Date.now() - start);
-      save(state);
+      const daemon  = getHooksDaemon();
+      const results = await daemon.fireEvent('post-command', {
+        event:   'post-command',
+        command,
+        agentId:   context['agentId']   as string | undefined,
+        taskId:    context['taskId']    as string | undefined,
+        sessionId: context['sessionId'] as string | undefined,
+        metadata:  { exitCode, ...context },
+      });
 
       return {
-        hookId: event.id, recorded: true,
-        success: exitCode === 0, exitCode,
-        firedAt: event.firedAt,
+        hooksRan: results.length,
+        recorded: true,
+        success:  exitCode === 0,
+        exitCode,
+        firedAt:  new Date().toISOString(),
       };
     },
     category: 'hooks',
@@ -476,8 +511,22 @@ export const hooksTools: MCPTool[] = [
       properties: {},
     },
     handler: async () => {
-      const state = load();
-      return { metrics: state.metrics, version: state.version };
+      const daemon = getHooksDaemon();
+      const stats  = daemon.getHookStats();
+      return {
+        metrics: {
+          totalFired:   stats.totalFired,
+          byType:       stats.byEvent,
+          avgDurationMs: stats.avgDurationMs,
+          lastFiredAt:  stats.lastFiredAt,
+          errors:       stats.errors,
+        },
+        daemon: {
+          running:          daemon.getStatus().running,
+          registeredHooks:  stats.totalRegistered,
+          enabledHooks:     stats.enabledCount,
+        },
+      };
     },
     category: 'hooks',
     tags: ['hooks', 'metrics'],
@@ -496,13 +545,21 @@ export const hooksTools: MCPTool[] = [
       properties: {},
     },
     handler: async () => {
-      const state = load();
+      const daemon = getHooksDaemon();
+      const hooks  = daemon.getRegistry().list();
       return {
-        hooks: HOOK_REGISTRY.map(h => ({
-          ...h,
-          totalFired: state.metrics.byType[h.type] ?? 0,
+        hooks: hooks.map(h => ({
+          id:          h.id,
+          event:       h.event,
+          name:        h.name,
+          description: h.description,
+          enabled:     h.enabled,
+          priority:    h.priority,
+          tags:        h.tags ?? [],
         })),
-        total: HOOK_REGISTRY.length,
+        total: hooks.length,
+        // Static registry kept for reference
+        allEventTypes: HOOK_REGISTRY.map(h => h.type),
       };
     },
     category: 'hooks',
