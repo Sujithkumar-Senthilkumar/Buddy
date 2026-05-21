@@ -1,0 +1,35 @@
+{
+  "name": "buddy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Buddy — Multi-Agent AI Orchestration for GitHub Copilot + VS Code",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "vitest run",
+    "test:mcp": "vitest run src/mcp",
+    "typecheck": "pnpm -r typecheck",
+    "mcp:start": "tsx src/mcp/server-entry.ts",
+    "mcp:http": "tsx src/mcp/server-entry.ts --transport http --port 3000",
+    "mcp:ws": "tsx src/mcp/server-entry.ts --transport websocket --port 3001"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^20.19.41",
+    "@types/ws": "^8.18.1",
+    "tsup": "^8.5.1",
+    "tsx": "^4.22.3",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=8.0.0"
+  },
+  "packageManager": "pnpm@11.1.3",
+  "dependencies": {
+    "express": "^5.2.1",
+    "ws": "^8.20.1",
+    "zod": "^4.4.3"
+  }
+}
