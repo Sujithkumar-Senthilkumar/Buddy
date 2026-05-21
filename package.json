@@ -1,14 +1,176 @@
 {
   "name": "buddy",
+  "displayName": "Buddy — Multi-Agent AI",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Buddy — Multi-Agent AI Orchestration for GitHub Copilot + VS Code",
+  "publisher": "buddy-ai",
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "copilot",
+    "ai",
+    "agent",
+    "orchestration",
+    "multi-agent",
+    "swarm",
+    "mcp"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/buddy-ai/buddy"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "chatParticipants": [
+      {
+        "id": "buddy.agent",
+        "name": "buddy",
+        "fullName": "Buddy — Multi-Agent AI",
+        "description": "Multi-agent AI orchestration: spawn swarms, search memory, route complex tasks",
+        "isSticky": true,
+        "commands": [
+          {
+            "name": "status",
+            "description": "Show all running agents and swarm status"
+          },
+          {
+            "name": "memory",
+            "description": "Search the Buddy memory store"
+          },
+          {
+            "name": "spawn",
+            "description": "Spawn a specific agent type"
+          },
+          {
+            "name": "swarm",
+            "description": "Initialise a new agent swarm"
+          },
+          {
+            "name": "health",
+            "description": "Show MCP server system health"
+          }
+        ]
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "buddy-sidebar",
+          "title": "Buddy",
+          "icon": "assets/buddy-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "buddy-sidebar": [
+        {
+          "type": "webview",
+          "id": "buddy.dashboard",
+          "name": "Dashboard",
+          "visibility": "visible"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "buddy.startMCP",
+        "title": "Buddy: Start MCP Server",
+        "category": "Buddy"
+      },
+      {
+        "command": "buddy.stopMCP",
+        "title": "Buddy: Stop MCP Server",
+        "category": "Buddy"
+      },
+      {
+        "command": "buddy.showDashboard",
+        "title": "Buddy: Show Dashboard",
+        "category": "Buddy"
+      },
+      {
+        "command": "buddy.openOutput",
+        "title": "Buddy: Open Output Channel",
+        "category": "Buddy"
+      }
+    ],
+    "configuration": {
+      "title": "Buddy",
+      "properties": {
+        "buddy.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically start the Buddy MCP server when VS Code loads."
+        },
+        "buddy.sonaEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable SONA self-learning (records agent trajectories and learns from outcomes)."
+        },
+        "buddy.maxAgents": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Maximum number of concurrent agents."
+        },
+        "buddy.defaultTopology": {
+          "type": "string",
+          "default": "hierarchical",
+          "enum": [
+            "hierarchical",
+            "mesh",
+            "adaptive",
+            "collective",
+            "hierarchical-mesh"
+          ],
+          "description": "Default swarm topology when initialising a swarm."
+        },
+        "buddy.logLevel": {
+          "type": "string",
+          "default": "info",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
+          "description": "Log level for the Buddy MCP server."
+        }
+      }
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "buddy.startMCP"
+        },
+        {
+          "command": "buddy.stopMCP"
+        },
+        {
+          "command": "buddy.showDashboard"
+        },
+        {
+          "command": "buddy.openOutput"
+        }
+      ]
+    }
+  },
   "scripts": {
     "build": "pnpm -r build",
+    "build:extension": "tsup src/extension/extension.ts --format esm --external vscode --out-dir dist --dts",
+    "build:sidebar": "vite build --config vite.sidebar.config.ts",
+    "build:all": "pnpm build:extension && pnpm build:sidebar",
     "test": "vitest run",
     "test:mcp": "vitest run src/mcp",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "tsc --noEmit",
+    "package": "vsce package",
     "mcp:start": "tsx src/mcp/server-entry.ts",
     "mcp:http": "tsx src/mcp/server-entry.ts --transport http --port 3000",
     "mcp:ws": "tsx src/mcp/server-entry.ts --transport websocket --port 3001"
@@ -17,20 +179,31 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.6",
     "@types/node": "^20.19.41",
+    "@types/react": "^19.2.15",
+    "@types/react-dom": "^19.2.3",
+    "@types/vscode": "^1.120.0",
     "@types/ws": "^8.18.1",
+    "@vitejs/plugin-react": "^6.0.2",
+    "@vscode/vsce": "^3.9.1",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6",
     "tsup": "^8.5.1",
     "tsx": "^4.22.3",
     "typescript": "^5.9.3",
+    "vite": "^8.0.13",
     "vitest": "^3.2.4"
   },
   "engines": {
+    "vscode": "^1.90.0",
     "node": ">=20.0.0",
     "pnpm": ">=8.0.0"
   },
   "packageManager": "pnpm@11.1.3",
   "dependencies": {
+    "@claude-flow/plugin-agent-federation": "1.0.0-alpha.16",
     "@huggingface/transformers": "^4.2.0",
     "@lancedb/lancedb": "^0.29.0",
+    "@noble/ed25519": "^2.3.0",
     "apache-arrow": "^21.1.0",
     "better-sqlite3": "^12.10.0",
     "express": "^5.2.1",

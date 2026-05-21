@@ -1,101 +1,43 @@
 /**
- * Buddy MCP Tools — Federation Tools
+ * Buddy MCP Tools — Federation Tools (Phase 13)
  *
- * Tool group 11: federation/status, federation/spawn-ephemeral,
- *                federation/terminate-ephemeral, federation/list-ephemeral,
- *                federation/register-swarm, federation/broadcast,
- *                federation/propose, federation/vote
+ * Tool group 11: real WebSocket peer-to-peer federation via FederationHub.
  *
- * Federation allows Buddy agents to collaborate across machines over WebSocket.
- * Phase 2: file-based state at .buddy/federation/state.json
- * Phase 13: real WebSocket peer-to-peer communication + ed25519 signing.
+ * Uses @claude-flow/plugin-agent-federation services (FederationCoordinator,
+ * TrustEvaluator, PIIPipelineService, AuditService …) wired with a real
+ * BuddyWsTransport. Replaces the Phase 2 file-based stubs.
+ *
+ * Hub lifecycle:
+ *   federation/init  → creates + boots the singleton FederationHub
+ *   federation/join  → connects to a remote peer (ed25519 handshake)
+ *   federation/send  → sends a task with PII stripping + budget enforcement
+ *   federation/leave → disconnects a peer
+ *
+ * The hub is module-scoped so all tool calls share the same live instance.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes as _randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
+import { FederationHub } from '../federation/federation-hub.js';
+import type { BuddyFederationConfig, BudgetOptions } from '../federation/types.js';
 
 // ============================================================================
-// Storage
+// Singleton hub
 // ============================================================================
 
-const FED_DIR   = '.buddy/federation';
-const STATE_FILE = 'state.json';
+let _hub: FederationHub | null = null;
 
-export type FederationStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
-export type ConsensusResult  = 'accepted' | 'rejected' | 'pending' | 'timeout';
-
-export interface EphemeralAgent {
-  id:         string;
-  type:       string;
-  remotePeer: string;
-  status:     'starting' | 'running' | 'terminated';
-  task?:      string;
-  spawnedAt:  string;
-  terminatedAt?: string;
-}
-
-export interface FederationPeer {
-  id:           string;
-  address:      string;
-  status:       FederationStatus;
-  swarmId?:     string;
-  connectedAt?: string;
-  lastSeenAt?:  string;
-}
-
-export interface ConsensusProposal {
-  id:         string;
-  proposedBy: string;
-  proposal:   string;
-  votes:      Record<string, 'yes' | 'no' | 'abstain'>;
-  result:     ConsensusResult;
-  expiresAt:  string;
-  createdAt:  string;
-}
-
-interface FederationState {
-  hubId:    string;
-  peers:    Record<string, FederationPeer>;
-  ephemeral: Record<string, EphemeralAgent>;
-  proposals: Record<string, ConsensusProposal>;
-  messages:  Array<{ id: string; from: string; to: string | 'all'; payload: unknown; sentAt: string }>;
-  version:  string;
-}
-
-function fedDir():  string { return resolve(FED_DIR); }
-function fedPath(): string { return join(fedDir(), STATE_FILE); }
-
-function ensureDir(): void {
-  if (!existsSync(fedDir())) mkdirSync(fedDir(), { recursive: true, mode: 0o700 });
-}
-
-function load(): FederationState {
-  try {
-    if (existsSync(fedPath())) {
-      return JSON.parse(readFileSync(fedPath(), 'utf-8')) as FederationState;
-    }
-  } catch { /* fall through */ }
-  return {
-    hubId:     `hub-${randomBytes(4).toString('hex')}`,
-    peers:     {},
-    ephemeral: {},
-    proposals: {},
-    messages:  [],
-    version:   '1.0.0',
-  };
-}
-
-function save(state: FederationState): void {
-  ensureDir();
-  // Keep last 100 messages
-  if (state.messages.length > 100) state.messages = state.messages.slice(-100);
-  writeFileSync(fedPath(), JSON.stringify(state, null, 2), 'utf-8');
+function getHub(): FederationHub {
+  if (!_hub) {
+    throw new Error(
+      'Federation not initialized. Call federation/init first.',
+    );
+  }
+  return _hub;
 }
 
 // ============================================================================
-// Validation
+// Input helpers
 // ============================================================================
 
 function assertString(value: unknown, field: string, max = 512): string {
@@ -104,41 +46,290 @@ function assertString(value: unknown, field: string, max = 512): string {
   return value;
 }
 
+function optNumber(value: unknown): number | undefined {
+  return typeof value === 'number' ? value : undefined;
+}
+
 // ============================================================================
 // Tools
 // ============================================================================
 
 export const federationTools: MCPTool[] = [
+
+  // --------------------------------------------------------------------------
+  // federation/init
+  // --------------------------------------------------------------------------
+  {
+    name: 'federation/init',
+    description:
+      'Initialize the federation hub on this Buddy node. ' +
+      'Generates or loads an ed25519 keypair, starts the WebSocket listener (if port is given), ' +
+      'and publishes this node\'s manifest so peers can discover it. ' +
+      'Run once before any other federation commands.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        endpoint: {
+          type: 'string',
+          description: 'WebSocket URL advertised to peers (e.g. ws://192.168.1.10:7700)',
+        },
+        port: {
+          type: 'number',
+          minimum: 1,
+          maximum: 65535,
+          description: 'Port to listen on for inbound peer connections. Omit for outbound-only mode.',
+        },
+        staticPeers: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Pre-known peer endpoints to connect on startup.',
+        },
+        complianceMode: {
+          type: 'string',
+          enum: ['none', 'hipaa', 'soc2', 'gdpr'],
+          description: 'Audit log compliance mode. Default: none.',
+        },
+        defaultMaxHops: {
+          type: 'number',
+          minimum: 0,
+          maximum: 64,
+          description: 'Default max hop chain for federation/send. Default: 8.',
+        },
+      },
+      required: ['endpoint'],
+    },
+    handler: async (input) => {
+      if (_hub) {
+        const status = _hub.getStatus();
+        return { alreadyInitialized: true, nodeId: status.nodeId, endpoint: status.endpoint };
+      }
+
+      const inp = input as Record<string, unknown>;
+
+      const config: BuddyFederationConfig = {
+        endpoint:       assertString(inp.endpoint, 'endpoint', 256),
+        port:           optNumber(inp.port),
+        staticPeers:    Array.isArray(inp.staticPeers)
+          ? (inp.staticPeers as string[]).map(p => assertString(p, 'staticPeer', 256))
+          : [],
+        complianceMode: (inp.complianceMode as BuddyFederationConfig['complianceMode']) ?? 'none',
+        defaultMaxHops: optNumber(inp.defaultMaxHops) ?? 8,
+      };
+
+      _hub = await FederationHub.create(config);
+      const status = _hub.getStatus();
+
+      return {
+        initialized:   true,
+        nodeId:        status.nodeId,
+        endpoint:      status.endpoint,
+        listeningPort: status.listeningPort ?? null,
+        complianceMode: status.complianceMode,
+      };
+    },
+    category: 'federation',
+    tags: ['federation', 'init'],
+  },
+
+  // --------------------------------------------------------------------------
+  // federation/join
+  // --------------------------------------------------------------------------
+  {
+    name: 'federation/join',
+    description:
+      'Connect to a remote Buddy node and perform an ed25519 identity handshake. ' +
+      'Trust starts at UNTRUSTED and climbs automatically with successful interactions. ' +
+      'Requires federation/init to have been called.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        endpoint: {
+          type: 'string',
+          description: 'WebSocket URL of the remote Buddy node (e.g. ws://teammate-ip:7700)',
+        },
+      },
+      required: ['endpoint'],
+    },
+    handler: async (input) => {
+      const inp      = input as Record<string, unknown>;
+      const endpoint = assertString(inp.endpoint, 'endpoint', 256);
+
+      const peer = await getHub().join(endpoint);
+
+      return {
+        joined:       true,
+        nodeId:       peer.nodeId,
+        endpoint:     peer.endpoint,
+        trustLevel:   peer.trustLevelName,
+        trustScore:   peer.trustScore,
+        state:        peer.state,
+      };
+    },
+    category: 'federation',
+    tags: ['federation', 'join', 'peer'],
+  },
+
+  // --------------------------------------------------------------------------
+  // federation/leave
+  // --------------------------------------------------------------------------
+  {
+    name: 'federation/leave',
+    description: 'Disconnect from a federation peer and remove them from the registry.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string', description: 'Node ID of the peer to disconnect from' },
+      },
+      required: ['nodeId'],
+    },
+    handler: async (input) => {
+      const inp    = input as Record<string, unknown>;
+      const nodeId = assertString(inp.nodeId, 'nodeId', 128);
+
+      await getHub().leave(nodeId);
+      return { left: true, nodeId };
+    },
+    category: 'federation',
+    tags: ['federation', 'leave', 'peer'],
+  },
+
+  // --------------------------------------------------------------------------
+  // federation/peers
+  // --------------------------------------------------------------------------
+  {
+    name: 'federation/peers',
+    description:
+      'List all known federation peers with their trust levels, state, and capabilities.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        state: {
+          type: 'string',
+          enum: ['ACTIVE', 'SUSPENDED', 'EVICTED'],
+          description: 'Filter by peer state.',
+        },
+        minTrustLevel: {
+          type: 'number',
+          minimum: 0,
+          maximum: 4,
+          description: 'Filter peers at or above this trust level (0=UNTRUSTED … 4=PRIVILEGED).',
+        },
+      },
+    },
+    handler: async (input) => {
+      const inp = input as Record<string, unknown>;
+      let peers = getHub().getPeers();
+
+      if (inp['state'])           peers = peers.filter(p => p.state === inp['state']);
+      if (inp['minTrustLevel'] !== undefined) {
+        const min = optNumber(inp['minTrustLevel']) ?? 0;
+        peers = peers.filter(p => p.trustLevel >= min);
+      }
+
+      return {
+        peers: peers.map(p => ({
+          nodeId:         p.nodeId,
+          endpoint:       p.endpoint,
+          trustLevel:     p.trustLevel,
+          trustLevelName: p.trustLevelName,
+          trustScore:     Math.round(p.trustScore * 1000) / 1000,
+          state:          p.state,
+          capabilities:   p.capabilities,
+          lastSeenAt:     p.lastSeenAt,
+        })),
+        total: peers.length,
+      };
+    },
+    category: 'federation',
+    tags: ['federation', 'peers', 'list'],
+    cacheable: true,
+    cacheTTL: 5_000,
+  },
+
+  // --------------------------------------------------------------------------
+  // federation/send
+  // --------------------------------------------------------------------------
+  {
+    name: 'federation/send',
+    description:
+      'Send a task to a remote Buddy node. ' +
+      'PII is stripped before transmission. HMAC-signed message envelope. ' +
+      'Budget limits (maxHops, maxTokens, maxUsd) prevent runaway delegation chains. ' +
+      'Peer must be at trust level ATTESTED (2) or higher to receive tasks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId:      { type: 'string', description: 'Target peer node ID' },
+        task:        { type: 'string', maxLength: 8192, description: 'Task description to send' },
+        maxHops:     { type: 'number', minimum: 0, maximum: 64,  description: 'Max hop chain length (default: hub default)' },
+        maxTokens:   { type: 'number', minimum: 0,               description: 'Cumulative token cap across all hops' },
+        maxUsd:      { type: 'number', minimum: 0,               description: 'Cumulative USD cap across all hops' },
+        hopCount:    { type: 'number', minimum: 0, maximum: 64,  description: 'Current hop depth when re-forwarding (default 0)' },
+        spentTokens: { type: 'number', minimum: 0,               description: 'Tokens already spent in prior legs' },
+        spentUsd:    { type: 'number', minimum: 0,               description: 'USD already spent in prior legs' },
+      },
+      required: ['nodeId', 'task'],
+    },
+    handler: async (input) => {
+      const inp    = input as Record<string, unknown>;
+      const nodeId = assertString(inp.nodeId, 'nodeId', 128);
+      const task   = assertString(inp.task,   'task',   8192);
+
+      const budget: BudgetOptions = {
+        maxHops:     optNumber(inp.maxHops),
+        maxTokens:   optNumber(inp.maxTokens),
+        maxUsd:      optNumber(inp.maxUsd),
+        hopCount:    optNumber(inp.hopCount),
+        spentTokens: optNumber(inp.spentTokens),
+        spentUsd:    optNumber(inp.spentUsd),
+      };
+
+      const result = await getHub().sendTask(nodeId, task, budget);
+
+      return {
+        success:      result.success,
+        envelopeId:   result.envelopeId,
+        mode:         result.mode,
+        targetNodeId: nodeId,
+        error:        result.error ?? null,
+        latencyMs:    result.latencyMs ?? null,
+      };
+    },
+    category: 'federation',
+    tags: ['federation', 'send', 'task'],
+  },
+
   // --------------------------------------------------------------------------
   // federation/status
   // --------------------------------------------------------------------------
   {
     name: 'federation/status',
     description:
-      'Get the federation hub status — connected peers, active ephemeral agents, and open proposals.',
+      'Get the federation hub status — node identity, connected peers, active sessions, and health.',
     inputSchema: {
       type: 'object',
       properties: {},
     },
     handler: async () => {
-      const state   = load();
-      const peers   = Object.values(state.peers);
-      const ephs    = Object.values(state.ephemeral);
-      const props   = Object.values(state.proposals);
+      if (!_hub) {
+        return { initialized: false, note: 'Call federation/init to start the federation hub.' };
+      }
 
+      const s = _hub.getStatus();
       return {
-        hubId:           state.hubId,
+        initialized:    s.initialized,
+        healthy:        s.healthy,
+        nodeId:         s.nodeId,
+        endpoint:       s.endpoint,
+        listeningPort:  s.listeningPort ?? null,
+        complianceMode: s.complianceMode,
         peers: {
-          total:      peers.length,
-          connected:  peers.filter(p => p.status === 'connected').length,
-          list:       peers.map(p => ({ id: p.id, address: p.address, status: p.status, swarmId: p.swarmId })),
+          total:     s.peers.length,
+          active:    s.peers.filter(p => p.state === 'ACTIVE').length,
+          suspended: s.peers.filter(p => p.state === 'SUSPENDED').length,
+          evicted:   s.peers.filter(p => p.state === 'EVICTED').length,
         },
-        ephemeralAgents: {
-          total:    ephs.length,
-          running:  ephs.filter(e => e.status === 'running').length,
-        },
-        openProposals:   props.filter(p => p.result === 'pending').length,
-        note: 'Phase 13 connects this to real WebSocket federation + ed25519 auth.',
+        activeSessions: s.activeSessions,
       };
     },
     category: 'federation',
@@ -148,173 +339,96 @@ export const federationTools: MCPTool[] = [
   },
 
   // --------------------------------------------------------------------------
-  // federation/spawn-ephemeral
+  // federation/audit
   // --------------------------------------------------------------------------
   {
-    name: 'federation/spawn-ephemeral',
+    name: 'federation/audit',
     description:
-      'Spawn an ephemeral agent on a remote peer for short-lived tasks. ' +
-      'The agent is automatically terminated when the task completes or times out.',
+      'Query the federation audit log. Logs every event: peer discovery, handshakes, ' +
+      'message sends/rejects, PII detections, trust changes, and threat events. ' +
+      'Supports HIPAA/SOC2/GDPR compliance filtering.',
     inputSchema: {
       type: 'object',
       properties: {
-        agentType:  { type: 'string', description: 'Agent type to spawn' },
-        remotePeer: { type: 'string', description: 'Peer ID or address to spawn on' },
-        task:       { type: 'string', maxLength: 4096, description: 'Task for the ephemeral agent' },
-        ttlSeconds: { type: 'number', minimum: 10, maximum: 3600, description: 'Auto-terminate after this many seconds (default 300)' },
+        eventType: {
+          type: 'string',
+          description: 'Filter by event type (e.g. message_sent, threat_detected, trust_level_changed)',
+        },
+        severity: {
+          type: 'string',
+          enum: ['info', 'warn', 'error', 'critical'],
+          description: 'Filter by severity level',
+        },
+        since: {
+          type: 'string',
+          description: 'ISO timestamp — return events after this time',
+        },
+        limit: {
+          type: 'number',
+          minimum: 1,
+          maximum: 500,
+          description: 'Max entries to return (default 100)',
+        },
       },
-      required: ['agentType', 'remotePeer'],
-    },
-    handler: async (input) => {
-      const inp        = input as Record<string, unknown>;
-      const agentType  = assertString(inp.agentType, 'agentType', 64);
-      const remotePeer = assertString(inp.remotePeer, 'remotePeer', 256);
-      const task       = inp.task != null ? assertString(inp.task, 'task', 4096) : undefined;
-      const ttl        = typeof inp.ttlSeconds === 'number' ? inp.ttlSeconds : 300;
-
-      const state = load();
-      const id    = `eph-${randomBytes(5).toString('hex')}`;
-      const now   = new Date().toISOString();
-      const exp   = new Date(Date.now() + ttl * 1000).toISOString();
-
-      const agent: EphemeralAgent = {
-        id,
-        type:       agentType,
-        remotePeer,
-        status:     'starting',
-        task,
-        spawnedAt:  now,
-      };
-
-      state.ephemeral[id] = agent;
-      save(state);
-
-      return {
-        agentId:    id,
-        type:       agentType,
-        remotePeer,
-        status:     'starting',
-        task,
-        ttlSeconds: ttl,
-        expiresAt:  exp,
-        spawnedAt:  now,
-        note: 'Phase 13: real remote spawn over WebSocket.',
-      };
-    },
-    category: 'federation',
-    tags: ['federation', 'ephemeral', 'spawn'],
-  },
-
-  // --------------------------------------------------------------------------
-  // federation/terminate-ephemeral
-  // --------------------------------------------------------------------------
-  {
-    name: 'federation/terminate-ephemeral',
-    description: 'Terminate an ephemeral agent before its TTL expires.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        agentId: { type: 'string', description: 'Ephemeral agent ID' },
-      },
-      required: ['agentId'],
     },
     handler: async (input) => {
       const inp     = input as Record<string, unknown>;
-      const agentId = assertString(inp.agentId, 'agentId', 64);
+      const entries = getHub().getAuditLog({
+        eventType: inp.eventType as string | undefined,
+        severity:  inp.severity  as string | undefined,
+        since:     inp.since     as string | undefined,
+        limit:     optNumber(inp.limit) ?? 100,
+      });
 
-      const state = load();
-      const agent = state.ephemeral[agentId];
-      if (!agent) throw new Error(`Ephemeral agent not found: ${agentId}`);
-
-      const now           = new Date().toISOString();
-      agent.status        = 'terminated';
-      agent.terminatedAt  = now;
-      save(state);
-
-      return { agentId, status: 'terminated', terminatedAt: now };
+      return { entries, total: entries.length };
     },
     category: 'federation',
-    tags: ['federation', 'ephemeral', 'terminate'],
+    tags: ['federation', 'audit', 'compliance'],
   },
 
   // --------------------------------------------------------------------------
-  // federation/list-ephemeral
+  // federation/trust
   // --------------------------------------------------------------------------
   {
-    name: 'federation/list-ephemeral',
-    description: 'List all ephemeral agents — running and recently terminated.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        status: { type: 'string', enum: ['starting', 'running', 'terminated'], description: 'Filter by status' },
-      },
-    },
-    handler: async (input) => {
-      const inp   = input as Record<string, unknown>;
-      const state = load();
-      let agents  = Object.values(state.ephemeral);
-
-      if (inp.status) agents = agents.filter(a => a.status === inp.status);
-
-      return {
-        agents: agents.map(a => ({
-          id: a.id, type: a.type, remotePeer: a.remotePeer,
-          status: a.status, task: a.task, spawnedAt: a.spawnedAt,
-        })),
-        total: agents.length,
-      };
-    },
-    category: 'federation',
-    tags: ['federation', 'ephemeral', 'list'],
-  },
-
-  // --------------------------------------------------------------------------
-  // federation/register-swarm
-  // --------------------------------------------------------------------------
-  {
-    name: 'federation/register-swarm',
+    name: 'federation/trust',
     description:
-      'Register a remote swarm as a federation peer. ' +
-      'After registration, agents can be spawned on or messages sent to that swarm.',
+      'View trust score details for a specific peer — score, level, capabilities at this level, and peer state.',
     inputSchema: {
       type: 'object',
       properties: {
-        peerId:  { type: 'string', description: 'Unique ID for this peer' },
-        address: { type: 'string', description: 'WebSocket address (e.g. ws://192.168.1.5:3001)' },
-        swarmId: { type: 'string', description: 'Swarm ID on the remote peer (optional)' },
+        nodeId: { type: 'string', description: 'Peer node ID to inspect' },
       },
-      required: ['peerId', 'address'],
+      required: ['nodeId'],
     },
     handler: async (input) => {
-      const inp     = input as Record<string, unknown>;
-      const peerId  = assertString(inp.peerId, 'peerId', 128);
-      const address = assertString(inp.address, 'address', 256);
-      const swarmId = inp.swarmId != null ? assertString(inp.swarmId, 'swarmId', 64) : undefined;
+      const inp    = input as Record<string, unknown>;
+      const nodeId = assertString(inp.nodeId, 'nodeId', 128);
 
-      const state = load();
-      const now   = new Date().toISOString();
+      const peer = getHub().getPeers().find(p => p.nodeId === nodeId);
+      if (!peer) throw new Error(`Peer not found: ${nodeId}`);
 
-      state.peers[peerId] = {
-        id:           peerId,
-        address,
-        status:       'connecting',
-        swarmId,
-        connectedAt:  now,
-        lastSeenAt:   now,
+      const capMap: Record<string, string[]> = {
+        UNTRUSTED:  ['discovery'],
+        VERIFIED:   ['discovery', 'status', 'ping'],
+        ATTESTED:   ['discovery', 'status', 'ping', 'send', 'receive', 'query-redacted'],
+        TRUSTED:    ['discovery', 'status', 'ping', 'send', 'receive', 'query-redacted', 'share-context', 'collaborative-task'],
+        PRIVILEGED: ['discovery', 'status', 'ping', 'send', 'receive', 'query-redacted', 'share-context', 'collaborative-task', 'full-memory', 'remote-spawn'],
       };
-      save(state);
 
       return {
-        peerId,
-        address,
-        swarmId,
-        status:       'connecting',
-        registeredAt: now,
-        note: 'Phase 13: real WebSocket connection established.',
+        nodeId:         peer.nodeId,
+        endpoint:       peer.endpoint,
+        state:          peer.state,
+        trustLevel:     peer.trustLevel,
+        trustLevelName: peer.trustLevelName,
+        trustScore:     Math.round(peer.trustScore * 10000) / 10000,
+        capabilities:   capMap[peer.trustLevelName] ?? [],
+        lastSeenAt:     peer.lastSeenAt ?? null,
+        formula: '0.4×successRate + 0.2×uptime + 0.2×(1-threatPenalty) + 0.2×integrity',
       };
     },
     category: 'federation',
-    tags: ['federation', 'peer', 'register'],
+    tags: ['federation', 'trust'],
   },
 
   // --------------------------------------------------------------------------
@@ -322,41 +436,28 @@ export const federationTools: MCPTool[] = [
   // --------------------------------------------------------------------------
   {
     name: 'federation/broadcast',
-    description: 'Broadcast a message to all connected federation peers.',
+    description:
+      'Broadcast a message to all ACTIVE federation peers. ' +
+      'PII is stripped before transmission. Sends in parallel, tolerates partial failures.',
     inputSchema: {
       type: 'object',
       properties: {
         payload: { type: 'object', description: 'Message payload to broadcast' },
-        targetPeer: { type: 'string', description: 'Specific peer ID to send to (omit for broadcast to all)' },
       },
       required: ['payload'],
     },
     handler: async (input) => {
-      const inp        = input as Record<string, unknown>;
-      const payload    = inp.payload as Record<string, unknown>;
-      const targetPeer = inp.targetPeer != null ? assertString(inp.targetPeer, 'targetPeer', 128) : null;
+      const inp     = input as Record<string, unknown>;
+      const payload = inp.payload as Record<string, unknown>;
 
-      const state   = load();
-      const msgId   = `msg-${randomBytes(5).toString('hex')}`;
-      const now     = new Date().toISOString();
-      const peers   = Object.values(state.peers).filter(p => p.status === 'connected');
-      const targets = targetPeer ? peers.filter(p => p.id === targetPeer) : peers;
+      await getHub().broadcast(payload);
 
-      state.messages.push({
-        id:      msgId,
-        from:    state.hubId,
-        to:      targetPeer ?? 'all',
-        payload,
-        sentAt:  now,
-      });
-      save(state);
-
+      const active = getHub().getPeers().filter(p => p.state === 'ACTIVE');
       return {
-        messageId:  msgId,
-        sentTo:     targetPeer ?? 'all',
-        peerCount:  targets.length,
-        sentAt:     now,
-        note: 'Phase 13: real WebSocket broadcast + ed25519 message signing.',
+        broadcast: true,
+        sentTo:    active.length,
+        peerIds:   active.map(p => p.nodeId),
+        sentAt:    new Date().toISOString(),
       };
     },
     category: 'federation',
@@ -364,105 +465,55 @@ export const federationTools: MCPTool[] = [
   },
 
   // --------------------------------------------------------------------------
-  // federation/propose
+  // federation/spawn-ephemeral
   // --------------------------------------------------------------------------
   {
-    name: 'federation/propose',
-    description: 'Propose a consensus decision to all federation peers (e.g. deploy a new config).',
+    name: 'federation/spawn-ephemeral',
+    description:
+      'Spawn an ephemeral agent on a remote Buddy node. ' +
+      'Requires PRIVILEGED trust level (4) on that peer.',
     inputSchema: {
       type: 'object',
       properties: {
-        proposal: { type: 'string', maxLength: 2048, description: 'The proposal text / decision to vote on' },
-        ttlSeconds: { type: 'number', minimum: 10, maximum: 3600, description: 'Voting deadline in seconds (default 60)' },
+        nodeId:    { type: 'string', description: 'Target peer node ID' },
+        agentType: {
+          type: 'string',
+          enum: ['coder','tester','reviewer','architect','security','devops','researcher','docs','frontend','backend'],
+          description: 'Type of agent to spawn on the remote node',
+        },
       },
-      required: ['proposal'],
+      required: ['nodeId', 'agentType'],
     },
     handler: async (input) => {
-      const inp      = input as Record<string, unknown>;
-      const proposal = assertString(inp.proposal, 'proposal', 2048);
-      const ttl      = typeof inp.ttlSeconds === 'number' ? inp.ttlSeconds : 60;
+      const inp       = input as Record<string, unknown>;
+      const nodeId    = assertString(inp.nodeId,    'nodeId',    128);
+      const agentType = assertString(inp.agentType, 'agentType',  64);
 
-      const state = load();
-      const id    = `prop-${randomBytes(5).toString('hex')}`;
-      const now   = new Date().toISOString();
-      const exp   = new Date(Date.now() + ttl * 1000).toISOString();
-
-      const record: ConsensusProposal = {
-        id,
-        proposedBy: state.hubId,
-        proposal,
-        votes:      {},
-        result:     'pending',
-        expiresAt:  exp,
-        createdAt:  now,
-      };
-
-      state.proposals[id] = record;
-      save(state);
-
-      return { proposalId: id, proposal, result: 'pending', expiresAt: exp, createdAt: now };
-    },
-    category: 'federation',
-    tags: ['federation', 'consensus', 'propose'],
-  },
-
-  // --------------------------------------------------------------------------
-  // federation/vote
-  // --------------------------------------------------------------------------
-  {
-    name: 'federation/vote',
-    description: 'Cast a vote on an open consensus proposal.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        proposalId: { type: 'string', description: 'Proposal ID from federation/propose' },
-        vote: { type: 'string', enum: ['yes', 'no', 'abstain'], description: 'Your vote' },
-        voterId: { type: 'string', description: 'Peer/agent casting the vote' },
-      },
-      required: ['proposalId', 'vote'],
-    },
-    handler: async (input) => {
-      const inp        = input as Record<string, unknown>;
-      const proposalId = assertString(inp.proposalId, 'proposalId', 64);
-      const vote       = inp.vote as 'yes' | 'no' | 'abstain';
-      const voterId    = inp.voterId != null ? assertString(inp.voterId, 'voterId', 128) : `peer-${randomBytes(3).toString('hex')}`;
-
-      if (!['yes', 'no', 'abstain'].includes(vote)) {
-        throw new Error(`vote must be yes, no, or abstain`);
-      }
-
-      const state    = load();
-      const proposal = state.proposals[proposalId];
-      if (!proposal) throw new Error(`Proposal not found: ${proposalId}`);
-      if (proposal.result !== 'pending') throw new Error(`Voting closed — proposal is ${proposal.result}`);
-      if (new Date(proposal.expiresAt) < new Date()) {
-        proposal.result = 'timeout';
-        save(state);
-        throw new Error(`Proposal has expired`);
-      }
-
-      proposal.votes[voterId] = vote;
-
-      // Simple majority check
-      const votes     = Object.values(proposal.votes);
-      const yesCount  = votes.filter(v => v === 'yes').length;
-      const noCount   = votes.filter(v => v === 'no').length;
-      const total     = votes.length;
-
-      if (total >= 1 && yesCount > noCount) proposal.result = 'accepted';
-      else if (noCount > yesCount)          proposal.result = 'rejected';
-
-      save(state);
+      const envelopeId = await getHub().spawnRemoteAgent(nodeId, agentType);
 
       return {
-        proposalId,
-        voterId,
-        vote,
-        currentVotes: { yes: yesCount, no: noCount, abstain: votes.filter(v => v === 'abstain').length, total },
-        result: proposal.result,
+        spawned:    true,
+        nodeId,
+        agentType,
+        envelopeId,
+        spawnedAt:  new Date().toISOString(),
       };
     },
     category: 'federation',
-    tags: ['federation', 'consensus', 'vote'],
+    tags: ['federation', 'ephemeral', 'spawn'],
   },
 ];
+
+// ============================================================================
+// Hub lifecycle helpers (used by tests and MCP server teardown)
+// ============================================================================
+
+/** Reset the singleton hub. Call this in tests between runs. */
+export function resetFederationHub(): void {
+  _hub = null;
+}
+
+/** Get the live hub instance (null if not initialized). */
+export function getFederationHub(): FederationHub | null {
+  return _hub;
+}

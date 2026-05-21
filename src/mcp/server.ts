@@ -171,6 +171,15 @@ export class MCPServer extends EventEmitter {
     return this.toolRegistry.registerMany(tools);
   }
 
+  /**
+   * Remove a previously registered tool by name.
+   * Used by PluginLoader.unload() to reverse plugin tool contributions.
+   * Returns false if no tool with that name is registered.
+   */
+  unregisterTool(name: string): boolean {
+    return this.toolRegistry.unregister(name);
+  }
+
   // ---------------------------------------------------------------------------
   // Request Handling
   // ---------------------------------------------------------------------------

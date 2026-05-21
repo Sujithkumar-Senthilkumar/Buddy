@@ -1,8 +1,10 @@
 packages:
   - "src/*"
 allowBuilds:
+  '@vscode/vsce-sign': set this to true or false
   better-sqlite3: true
   esbuild: true
+  keytar: set this to true or false
   onnxruntime-node: true
   protobufjs: true
   sharp: true
