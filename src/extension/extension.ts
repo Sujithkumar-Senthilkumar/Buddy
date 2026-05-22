@@ -12,18 +12,20 @@
 
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { MCPClient } from './mcp-client.js';
+import { mkdirSync } from 'node:fs';
+import { InProcessMCPClient } from './mcp-client-inprocess.js';
 import { registerChatParticipant } from './chat-participant.js';
 import { registerEventHooks } from './event-hooks.js';
 import { BuddyDashboardPanel } from './sidebar/panel.js';
 import type { BuddyConfig } from './types.js';
 import { DEFAULT_BUDDY_CONFIG } from './types.js';
+import { getHybridBackend } from '../memory/index.js';
 
 // ============================================================================
 // Module-level state (alive for the extension lifetime)
 // ============================================================================
 
-let mcpClient: MCPClient | undefined;
+let mcpClient: InProcessMCPClient | undefined;
 let outputChannel: vscode.OutputChannel | undefined;
 let statusBarItem: vscode.StatusBarItem | undefined;
 
@@ -86,19 +88,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
   }
 
+  // Expose credentials on the extension host's process.env so that all
+  // forked agent child processes (agent-runner.js) inherit them automatically.
+  if (githubToken)  process.env['GITHUB_TOKEN']   = githubToken;
+  if (openaiApiKey) process.env['OPENAI_API_KEY']  = openaiApiKey;
+
   // Build the env block forwarded to the MCP server process
   const mcpEnv: Record<string, string> = {};
   if (githubToken)  mcpEnv['GITHUB_TOKEN']   = githubToken;
   if (openaiApiKey) mcpEnv['OPENAI_API_KEY']  = openaiApiKey;
 
-  mcpClient = new MCPClient({
-    serverPath,
-    // Each agent/spawn call awaits a full LLM round-trip (up to ~30s each).
-    // With multiple agents running in parallel, allow 2 minutes total.
-    callTimeoutMs: 120_000,
-    logChannel: outputChannel,
-    env: Object.keys(mcpEnv).length > 0 ? mcpEnv : undefined,
-  });
+  // ── Initialise HybridBackend singleton with the correct VS Code storage path ─
+  // Must happen BEFORE mcpClient.start() so that all tool handlers that call
+  // getHybridBackend() share this same instance pointing at the right DB file.
+  const dbStorageDir = context.globalStorageUri.fsPath;
+  mkdirSync(dbStorageDir, { recursive: true });
+  const dbPath = path.join(dbStorageDir, 'buddy.db');
+  getHybridBackend({ dbPath });
+  outputChannel.appendLine(`Memory DB: ${dbPath}`);
+
+  // Use the in-process client — all MCP tools run directly in the extension
+  // host. This means a single process, a single AgentManager/HybridBackend
+  // singleton, no ABI mismatch, and agents are immediately visible in the
+  // dashboard with accurate token counts.
+  mcpClient = new InProcessMCPClient(outputChannel);
 
   // Mirror MCP status to status bar
   mcpClient.on('statusChanged', (status: string) => {

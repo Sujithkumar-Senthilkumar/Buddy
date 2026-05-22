@@ -4,16 +4,17 @@
  * Aggregates all 10 agent definitions and exposes a lookup by AgentType.
  */
 
-import { coderDefinition }      from './coder.js';
-import { testerDefinition }     from './tester.js';
-import { reviewerDefinition }   from './reviewer.js';
-import { architectDefinition }  from './architect.js';
-import { securityDefinition }   from './security.js';
-import { devopsDefinition }     from './devops.js';
-import { researcherDefinition } from './researcher.js';
-import { docsDefinition }       from './docs.js';
-import { frontendDefinition }   from './frontend.js';
-import { backendDefinition }    from './backend.js';
+import { coderDefinition }        from './coder.js';
+import { testerDefinition }       from './tester.js';
+import { reviewerDefinition }     from './reviewer.js';
+import { architectDefinition }    from './architect.js';
+import { securityDefinition }     from './security.js';
+import { devopsDefinition }       from './devops.js';
+import { researcherDefinition }   from './researcher.js';
+import { docsDefinition }         from './docs.js';
+import { frontendDefinition }     from './frontend.js';
+import { backendDefinition }      from './backend.js';
+import { orchestratorDefinition } from './orchestrator.js';
 import type { AgentType, AgentDefinition } from '../types.js';
 
 // ============================================================================
@@ -21,16 +22,17 @@ import type { AgentType, AgentDefinition } from '../types.js';
 // ============================================================================
 
 export const AGENT_DEFINITIONS: Record<AgentType, AgentDefinition> = {
-  coder:      coderDefinition,
-  tester:     testerDefinition,
-  reviewer:   reviewerDefinition,
-  architect:  architectDefinition,
-  security:   securityDefinition,
-  devops:     devopsDefinition,
-  researcher: researcherDefinition,
-  docs:       docsDefinition,
-  frontend:   frontendDefinition,
-  backend:    backendDefinition,
+  coder:        coderDefinition,
+  tester:       testerDefinition,
+  reviewer:     reviewerDefinition,
+  architect:    architectDefinition,
+  security:     securityDefinition,
+  devops:       devopsDefinition,
+  researcher:   researcherDefinition,
+  docs:         docsDefinition,
+  frontend:     frontendDefinition,
+  backend:      backendDefinition,
+  orchestrator: orchestratorDefinition,
 };
 
 // ============================================================================
@@ -71,4 +73,5 @@ export {
   docsDefinition,
   frontendDefinition,
   backendDefinition,
+  orchestratorDefinition,
 };

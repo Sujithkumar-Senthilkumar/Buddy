@@ -21,17 +21,24 @@ Without Buddy:
 You → Copilot → Answer (alone, forgets everything, no parallelism)
 
 With Buddy:
-You → @buddy → Router → Swarm → 10 agents working in parallel
+You → @buddy → SPARC Orchestrator → 5 phases, 5 agent types, shared memory
+                  │
+                  ├── Phase 1: Specification  (researcher)
+                  ├── Phase 2: Pseudocode     (architect)
+                  ├── Phase 3: Architecture   (architect)
+                  ├── Phase 4: Refinement     (coder + tester + security ← parallel)
+                  └── Phase 5: Completion     (reviewer)
                                   ↓
-                              Memory (remembers everything)
+                              Memory (SQLite + LanceDB — shared across all agents)
                                   ↓
-                              Learning (gets smarter each time)
+                              Learning (SONA — gets smarter each time)
 ```
 
 ## Core Capabilities
 
 | Capability | Description |
 |---|---|
+| **SPARC Orchestration** | Plain text → automatic 5-phase pipeline (no /spawn needed) |
 | Multi-Agent Swarm | Spawn 100+ specialized agents working in parallel |
 | Persistent Memory | SQLite + LanceDB hybrid — remembers across sessions |
 | Self-Learning | SONA trajectory tracking — learns from every task |
@@ -50,7 +57,8 @@ You → @buddy → Router → Swarm → 10 agents working in parallel
 | Target | Claude Code | GitHub Copilot + VS Code |
 | Entry Point | npx ruflo / Claude plugins | VS Code Extension + @buddy |
 | MCP Server | Yes | Yes (built from scratch) |
-| Agents | 100+ | 10+ core (expandable) |
+| Orchestration | SPARC via `sparc-orchestrator` agent | SPARC via `SparcOrchestrator` module |
+| Agents | 100+ | 11 core (expandable) |
 | Memory | AgentDB + SQLite | LanceDB + SQLite |
 | Learning | SONA | SONA (same concept) |
 | Providers | Claude, GPT, Gemini, Cohere, Ollama | Copilot/OpenAI + Ollama |

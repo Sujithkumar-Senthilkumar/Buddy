@@ -44,6 +44,15 @@ const styles = {
     color: 'var(--vscode-errorForeground, #f44)',
     borderRadius: '3px', padding: '1px 5px', cursor: 'pointer', fontSize: '10px', flexShrink: 0,
   } as React.CSSProperties,
+  tokens: {
+    fontSize: '10px', opacity: 0.55, fontFamily: 'monospace', flexShrink: 0, minWidth: '48px', textAlign: 'right' as const,
+  } as React.CSSProperties,
+  totalBar: {
+    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+    padding: '4px 4px 2px', marginBottom: '4px',
+    borderBottom: '1px solid var(--vscode-panel-border, rgba(255,255,255,0.1))',
+    fontSize: '11px',
+  } as React.CSSProperties,
   spawnForm: {
     marginTop: '8px', display: 'flex', gap: '4px', flexWrap: 'wrap' as const,
   } as React.CSSProperties,
@@ -98,6 +107,16 @@ export const AgentList: React.FC<AgentListProps> = ({ agents, onTerminate, onSpa
         </button>
       </div>
 
+      {(() => {
+        const totalTokens = agents.reduce((sum, a) => sum + (a.totalTokensUsed ?? 0), 0);
+        return totalTokens > 0 ? (
+          <div style={styles.totalBar}>
+            <span style={{ opacity: 0.55 }}>Session tokens</span>
+            <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{totalTokens.toLocaleString()}</span>
+          </div>
+        ) : null;
+      })()}
+
       {agents.length === 0 && (
         <div style={styles.empty}>No active agents</div>
       )}
@@ -110,6 +129,11 @@ export const AgentList: React.FC<AgentListProps> = ({ agents, onTerminate, onSpa
           <span style={styles.task} title={agent.currentTask}>
             {agent.currentTask ?? agent.status}
           </span>
+          {(agent.totalTokensUsed ?? 0) > 0 && (
+            <span style={styles.tokens} title="Tokens used by this agent">
+              {(agent.totalTokensUsed ?? 0).toLocaleString()}t
+            </span>
+          )}
           <button
             style={styles.killBtn}
             onClick={() => onTerminate(agent.id)}

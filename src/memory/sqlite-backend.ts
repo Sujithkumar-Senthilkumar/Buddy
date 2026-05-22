@@ -14,10 +14,31 @@
  * MemoryBackend interface so callers can treat all backends uniformly.
  */
 
-import Database from 'better-sqlite3';
+import { createRequire } from 'node:module';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { Memory, MemoryQuery, MemorySearchResult, MemoryBackend } from './types.js';
+
+// Load better-sqlite3 via createRequire (CJS module from ESM bundle).
+// Everything now runs in the single extension host process (Electron ABI 140).
+// prebuild:extension copies better_sqlite3_140.node → better_sqlite3.node.
+const _req = createRequire(import.meta.url);
+let _rawDb: typeof import('better-sqlite3') | null = null;
+try {
+  _rawDb = _req('better-sqlite3') as typeof import('better-sqlite3');
+} catch {
+  // Binary ABI mismatch on first run (before prebuild copies 140 binary).
+  // SQLiteBackend will throw a clear error in initialize() instead of crashing the whole bundle.
+  _rawDb = null;
+}
+
+// better-sqlite3 exports the constructor as the default export in CJS;
+// unwrap .default if present (some bundler paths wrap it).
+const DatabaseCtor: ((path: string, opts?: import('better-sqlite3').Options) => import('better-sqlite3').Database) | null =
+  _rawDb == null ? null :
+  (typeof (_rawDb as unknown as { default?: unknown }).default === 'function'
+    ? (_rawDb as unknown as { default: unknown }).default
+    : _rawDb) as unknown as (p: string) => import('better-sqlite3').Database;
 
 // ============================================================================
 // Row types (SQLite representation)
@@ -78,7 +99,7 @@ function memoryToRow(mem: Memory): Omit<MemoryRow, 'access_count'> & { access_co
 // ============================================================================
 
 export class SQLiteBackend implements MemoryBackend {
-  private db!: Database.Database;
+  private db!: import('better-sqlite3').Database;
   private readonly dbPath: string;
 
   constructor(dbPath = '.buddy/memory/buddy.db') {
@@ -86,10 +107,16 @@ export class SQLiteBackend implements MemoryBackend {
   }
 
   async initialize(): Promise<void> {
+    if (!DatabaseCtor) {
+      throw new Error(
+        'better-sqlite3 binary not loaded (ABI mismatch). ' +
+        'Close the Extension Development Host, run `pnpm build:extension`, then reopen.',
+      );
+    }
     const dir = dirname(this.dbPath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
-    this.db = new Database(this.dbPath);
+    this.db = DatabaseCtor(this.dbPath);
     // WAL mode: faster writes, safe concurrent reads
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
@@ -317,7 +344,7 @@ export class SQLiteBackend implements MemoryBackend {
     return row.cnt;
   }
 
-  getDb(): Database.Database {
+  getDb(): import('better-sqlite3').Database {
     return this.db;
   }
 }

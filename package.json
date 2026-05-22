@@ -33,9 +33,13 @@
         "id": "buddy.agent",
         "name": "buddy",
         "fullName": "Buddy — Multi-Agent AI",
-        "description": "Multi-agent AI orchestration: spawn swarms, search memory, route complex tasks",
+        "description": "Multi-agent AI orchestration via SPARC — just describe what you want to build",
         "isSticky": true,
         "commands": [
+          {
+            "name": "sparc",
+            "description": "Run SPARC 5-phase pipeline: Specification → Pseudocode → Architecture → Refinement → Completion"
+          },
           {
             "name": "status",
             "description": "Show all running agents and swarm status"
@@ -174,7 +178,8 @@
   },
   "scripts": {
     "build": "pnpm -r build",
-    "build:extension": "tsup src/extension/extension.ts --format esm --external vscode --out-dir dist --no-dts",
+    "prebuild:extension": "node -e \"const fs=require('fs'),b='node_modules/.pnpm/better-sqlite3@12.10.0/node_modules/better-sqlite3/build/Release/';try{fs.copyFileSync(b+'better_sqlite3_140.node',b+'better_sqlite3.node');console.log('SQLite ABI 140 binary set.');}catch(e){console.warn('Binary copy skipped:',e.message);}\"",
+    "build:extension": "tsup",
     "build:sidebar": "vite build --config vite.sidebar.config.ts",
     "build:all": "pnpm build:extension && pnpm build:sidebar",
     "test": "vitest run",

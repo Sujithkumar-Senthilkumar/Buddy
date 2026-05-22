@@ -73,12 +73,16 @@ export const AGENT_KEYWORDS: Record<AgentType, string[]> = {
     'api doc', 'openapi', 'swagger', 'storybook',
   ],
   coder: [
-    // coder is the catch-all for generic implementation tasks
     'implement', 'create', 'build', 'write', 'add', 'fix', 'bug',
     'refactor', 'update', 'modify', 'change', 'extend', 'enhance',
     'feature', 'function', 'class', 'method', 'module', 'util', 'helper',
     'parse', 'transform', 'convert', 'generate', 'calculate', 'logic',
     'code', 'program',
+  ],
+  // orchestrator is the SPARC meta-agent; matched by high complexity or explicit /sparc
+  orchestrator: [
+    'sparc', 'full pipeline', 'end to end', 'end-to-end', 'full stack',
+    'specification', 'pseudocode', 'completion report',
   ],
 };
 

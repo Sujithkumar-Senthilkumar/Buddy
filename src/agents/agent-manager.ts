@@ -7,10 +7,7 @@
  * Wires together:
  *   AgentPool     — process pool (reuse, max size, eviction)
  *   AgentLifecycle — state machine with history
- *
- * Dependency stubs (wired in later phases):
- *   memoryClient   — Phase 6: store/retrieve task context from LanceDB+SQLite
- *   providerManager — Phase 11: Copilot/Ollama LLM providers
+ *   HybridBackend — Phase 6: read namespace context before task, store results after
  *
  * Used by:
  *   src/tools/agent-tools.ts  — MCP agent/* tools
@@ -21,6 +18,7 @@ import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { AgentPool, createAgentPool } from './agent-pool.js';
 import { AgentLifecycle, createAgentLifecycle } from './agent-lifecycle.js';
+import { getHybridBackend, generateMemoryId } from '../memory/index.js';
 import { getDefaultRole } from './types/index.js';
 import type {
   AgentType,
@@ -139,18 +137,38 @@ export class AgentManager extends EventEmitter {
     const proc = this.pool.get(agentId);
     if (!proc) throw new Error(`Agent process not found in pool: ${agentId}`);
 
-    const taskId = `task-${randomBytes(4).toString('hex')}`;
+    const taskId       = `task-${randomBytes(4).toString('hex')}`;
+    const effectiveNs  = namespace ?? state.namespace ?? 'default';
 
     // Transition → busy
     this.updateStatus(agentId, 'busy');
     state.currentTask   = description;
     state.lastActivityAt = new Date();
 
+    // ---- Phase 6: load shared namespace context from HybridBackend ----
+    let memoryContext: string[] | undefined = context;
+    if (!memoryContext || memoryContext.length === 0) {
+      try {
+        const backend = getHybridBackend();
+        await backend.initialize();
+        const relevant = await backend.hybridSearch(description, {
+          k:      5,
+          filter: { namespace: effectiveNs },
+        });
+        if (relevant.length > 0) {
+          memoryContext = relevant.map(r => r.content);
+        }
+      } catch {
+        // Non-fatal — proceed without memory context
+      }
+    }
+    // -------------------------------------------------------------------
+
     const payload: AgentTaskPayload = {
       taskId,
       description,
-      namespace: namespace ?? state.namespace,
-      context,
+      namespace: effectiveNs,
+      context:   memoryContext,
     };
 
     try {
@@ -162,6 +180,27 @@ export class AgentManager extends EventEmitter {
       state.completedTasks++;
       state.totalTokensUsed += result.tokensUsed;
       state.lastActivityAt   = new Date();
+
+      // ---- Phase 6: persist task result to HybridBackend ----
+      if (result.result) {
+        try {
+          const backend = getHybridBackend();
+          await backend.initialize();
+          await backend.store({
+            id:        generateMemoryId(),
+            content:   result.result,
+            type:      'result',
+            namespace: effectiveNs,
+            agentId,
+            metadata:  { taskId, description, durationMs: result.durationMs },
+            timestamp: new Date(),
+            tier:      'episodic',
+          });
+        } catch {
+          // Non-fatal — memory write failure does not fail the task
+        }
+      }
+      // -------------------------------------------------------
 
       this.pool.release(agentId);
       this.emit('agent:taskComplete', { agentId, taskId, result });

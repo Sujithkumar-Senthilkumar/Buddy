@@ -45,6 +45,7 @@ export interface AgentInfo {
   status: AgentStatus;
   currentTask?: string;
   startedAt: string;
+  totalTokensUsed?: number;
 }
 
 export type SwarmTopology = 'hierarchical' | 'mesh' | 'adaptive' | 'collective' | 'hierarchical-mesh';

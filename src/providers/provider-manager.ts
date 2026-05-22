@@ -96,9 +96,15 @@ export class ProviderManager {
   async complete(request: CompletionRequest): Promise<CompletionResponse> {
     // ── Security Gate 2: validate task input ─────────────────────────────
     const validator = getInputValidator();
+    // allowHtml: true — task descriptions may be internally-generated SPARC
+    // phase artifacts containing legitimate code patterns (onChange=, ${},
+    // etc.). Gate 3 (prompt injection detector) below still runs.
+    // maxLength 64 000 — SPARC Phase 4 runs 3 agents in parallel; combined
+    // prior context routinely exceeds 16 K chars.
     const safeTask  = validator.validateString(request.task, {
-      maxLength:     16_000,
+      maxLength:     64_000,
       allowNewlines: true,
+      allowHtml:     true,
     });
 
     // ── Security Gate 3: detect prompt injection ──────────────────────────
@@ -175,7 +181,7 @@ export class ProviderManager {
    */
   async *stream(request: CompletionRequest): AsyncGenerator<string> {
     const validator = getInputValidator();
-    const safeTask  = validator.validateString(request.task, { maxLength: 16_000, allowNewlines: true });
+    const safeTask  = validator.validateString(request.task, { maxLength: 16_000, allowNewlines: true, allowHtml: true });
 
     const injectionResult = getPromptInjectionDetector().detect(safeTask);
     if (injectionResult.isInjection) {

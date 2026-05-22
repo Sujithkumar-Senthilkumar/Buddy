@@ -1,7 +1,38 @@
 # Phase 14 — VS Code Extension + Copilot Integration
 
 ## Goal
-Build the VS Code extension that wires everything together — @buddy Copilot Chat Participant, sidebar panel, and VS Code event hooks.
+Build the VS Code extension that wires everything together — @buddy Copilot Chat Participant
+(with SPARC auto-orchestration), sidebar panel, and VS Code event hooks.
+
+## How Plain Text Works (SPARC by Default)
+
+When the user types any plain text into `@buddy`, it automatically runs the full SPARC pipeline:
+
+```
+@buddy build a C# JWT auth REST API
+        ↓
+SparcOrchestrator.run(task, namespace)
+        ↓
+Phase 1 — Specification  (researcher)    → artifact stored in HybridBackend
+Phase 2 — Pseudocode     (architect)     → reads Phase 1, stores Phase 2
+Phase 3 — Architecture   (architect)     → reads Phases 1+2, stores Phase 3
+Phase 4 — Refinement     (coder+tester+security parallel) → reads all prior
+Phase 5 — Completion     (reviewer)      → final report, all artifacts
+```
+
+No need to specify agents, namespaces, or topology. Just describe the task.
+
+## Slash Commands
+
+| Command | Description |
+|---|---|
+| `/sparc <task>` | Explicit SPARC run (same as plain text) |
+| `/status` | Show running agents and swarms |
+| `/memory <query>` | Search HybridBackend memory |
+| `/spawn <type> <task>` | Spawn a single named agent |
+| `/swarm [topology] <task>` | Init a swarm and route task |
+| `/health` | MCP server health check |
+
 
 ## What You're Building
 

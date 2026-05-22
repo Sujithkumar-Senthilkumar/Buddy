@@ -15,6 +15,7 @@
 
 import { fork, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -121,9 +122,12 @@ export class AgentProcess extends EventEmitter {
    */
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const tsxArgv  = resolveTsxExecArgv();
-      const useTs    = tsxArgv.length > 0;
-      const script   = useTs ? RUNNER_TS : RUNNER_JS;
+      // Prefer the compiled .js runner when it exists (production / Extension
+      // Development Host running from dist/). Fall back to tsx + .ts only when
+      // the .js is absent (raw source tree, no build step yet).
+      const jsExists = existsSync(RUNNER_JS);
+      const tsxArgv  = jsExists ? [] : resolveTsxExecArgv();
+      const script   = jsExists ? RUNNER_JS : (tsxArgv.length > 0 ? RUNNER_TS : RUNNER_JS);
 
       this.proc = fork(
         script,

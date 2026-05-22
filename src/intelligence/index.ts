@@ -10,6 +10,19 @@
 export { getSonaManager, resetSonaManager, createSonaManager } from './sona-manager.js';
 export { SONAManager } from './sona-manager.js';
 
+// SPARC Orchestrator (Phase 8 extension — drives SPARC methodology)
+export {
+  SparcOrchestrator,
+  getSparcOrchestrator,
+  createSparcOrchestrator,
+} from './sparc-orchestrator.js';
+export type {
+  SparcState,
+  SparcEvent,
+  SparcEventType,
+  SparcPhaseNumber,
+} from './sparc-orchestrator.js';
+
 // Sub-components (for DI / testing)
 export { TrajectoryTracker, createTrajectoryTracker } from './trajectory-tracker.js';
 export { PatternLearner,    createPatternLearner }    from './pattern-learner.js';

@@ -1,7 +1,57 @@
-# Phase 8 — Intelligence / SONA
+# Phase 8 — Intelligence / SONA + SPARC Orchestrator
 
 ## Goal
-Build the self-learning intelligence layer that records every agent action, learns from outcomes, and gets smarter over time.
+Build the self-learning intelligence layer (SONA) and the SPARC Orchestrator that drives
+every plain-text user task through a 5-phase methodology automatically.
+
+## SPARC Orchestrator (Added in Phase 8 Extension)
+
+Inspired by Ruflo's `sparc-orchestrator.md` agent, the `SparcOrchestrator` class in
+`src/intelligence/sparc-orchestrator.ts` drives features through 5 phases:
+
+```
+Phase 1 — Specification  → researcher agent
+Phase 2 — Pseudocode     → architect agent
+Phase 3 — Architecture   → architect agent
+Phase 4 — Refinement     → coder + tester + security (parallel via Promise.all)
+Phase 5 — Completion     → reviewer agent
+```
+
+Each phase:
+- Reads prior phase artifacts from HybridBackend (shared namespace)
+- Runs assigned agents via AgentManager
+- Writes its artifact back to HybridBackend
+- Evaluates a gate check (word-count threshold) before advancing
+- Retries once if the gate fails
+
+### Usage from Chat
+
+```
+@buddy build a C# JWT auth REST API
+```
+
+No `/spawn`, no `namespace=`, no explicit agent selection needed.
+The orchestrator handles all of it automatically.
+
+### Key File
+
+```
+src/intelligence/sparc-orchestrator.ts
+```
+
+Exports: `SparcOrchestrator`, `getSparcOrchestrator()`, `createSparcOrchestrator()`
+
+### Gate Check Logic
+
+| Phase | Minimum words in artifact | Retry on fail? |
+|---|---|---|
+| 1 Specification | 30 | Yes (once) |
+| 2 Pseudocode | 20 | Yes (once) |
+| 3 Architecture | 20 | Yes (once) |
+| 4 Refinement | 20 | Yes (once) |
+| 5 Completion | 10 | Yes (once) |
+
+---
 
 ## Dependencies
 

@@ -18,12 +18,13 @@ export type AgentType =
   | 'researcher'
   | 'docs'
   | 'frontend'
-  | 'backend';
+  | 'backend'
+  | 'orchestrator';
 
 export const AGENT_TYPES: AgentType[] = [
   'coder', 'tester', 'reviewer', 'architect',
   'security', 'devops', 'researcher', 'docs',
-  'frontend', 'backend',
+  'frontend', 'backend', 'orchestrator',
 ];
 
 export type TaskType =
