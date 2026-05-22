@@ -227,9 +227,9 @@ export const App: React.FC = () => {
       {/* Health bar */}
       {state.health && (
         <div style={css.healthBar}>
-          <span>🔧 {state.health.metrics.registeredTools} tools</span>
-          <span>🔗 {state.health.metrics.activeSessions} sessions</span>
-          <span>📊 {state.health.metrics.totalRequests} req</span>
+          <span>🔧 {state.health.tools} tools</span>
+          <span>🔗 {state.health.sessions} sessions</span>
+          <span>⏱ {Math.floor(state.health.uptime / 1000)}s uptime</span>
         </div>
       )}
 

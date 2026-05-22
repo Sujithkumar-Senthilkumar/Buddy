@@ -98,6 +98,11 @@ export class AgentPool {
     const proc = createAgentProcess(config);
     await proc.start();
 
+    // Attach a default error handler so that agent errors that arrive outside
+    // of a pending-task window (e.g. late async errors) never propagate to
+    // Node's uncaught-exception handler and crash the MCP server.
+    proc.on('error', (_err: Error) => { /* swallowed — caller receives error via rejected promise */ });
+
     this.processes.set(id, proc);
     this.spawnedAt.set(id, new Date());
     this.occupied.add(id);

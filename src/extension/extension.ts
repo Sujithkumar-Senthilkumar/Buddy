@@ -52,10 +52,52 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // ── MCP Client ───────────────────────────────────────────────────────────
   const serverPath = path.join(context.extensionPath, 'src', 'mcp', 'server-entry.ts');
 
+  // Get GitHub token so the agent subprocess can call the Copilot API.
+  // Priority: VS Code GitHub auth → buddy.githubToken setting → buddy.openaiApiKey setting
+  let githubToken: string | undefined;
+  try {
+    const session = await vscode.authentication.getSession(
+      'github',
+      ['copilot', 'read:user'],
+      // createIfNone: true prompts the user to sign in if no session exists
+      { createIfNone: true },
+    );
+    githubToken = session?.accessToken;
+    if (githubToken) outputChannel.appendLine('GitHub auth: token acquired via VS Code session');
+  } catch {
+    outputChannel.appendLine('[WARN] GitHub auth: getSession failed — falling back to settings');
+  }
+
+  // Fall back to workspace / user settings if VS Code auth did not yield a token
+  const buddyCfgSection = vscode.workspace.getConfiguration('buddy');
+  if (!githubToken) {
+    const settingToken: string | undefined = buddyCfgSection.get('githubToken');
+    if (settingToken) {
+      githubToken = settingToken;
+      outputChannel.appendLine('GitHub auth: token loaded from buddy.githubToken setting');
+    }
+  }
+  const openaiApiKey: string | undefined = buddyCfgSection.get('openaiApiKey');
+
+  if (!githubToken && !openaiApiKey) {
+    outputChannel.appendLine(
+      '[WARN] No LLM credentials found. Agent tasks will fail until you sign in to GitHub ' +
+      'or set buddy.githubToken / buddy.openaiApiKey in VS Code settings.',
+    );
+  }
+
+  // Build the env block forwarded to the MCP server process
+  const mcpEnv: Record<string, string> = {};
+  if (githubToken)  mcpEnv['GITHUB_TOKEN']   = githubToken;
+  if (openaiApiKey) mcpEnv['OPENAI_API_KEY']  = openaiApiKey;
+
   mcpClient = new MCPClient({
     serverPath,
-    callTimeoutMs: 30_000,
+    // Each agent/spawn call awaits a full LLM round-trip (up to ~30s each).
+    // With multiple agents running in parallel, allow 2 minutes total.
+    callTimeoutMs: 120_000,
     logChannel: outputChannel,
+    env: Object.keys(mcpEnv).length > 0 ? mcpEnv : undefined,
   });
 
   // Mirror MCP status to status bar

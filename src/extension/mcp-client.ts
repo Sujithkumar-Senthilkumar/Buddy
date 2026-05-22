@@ -11,8 +11,9 @@
  *   await client.stop()
  */
 
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, execFileSync, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
+import { existsSync } from 'fs';
 import * as path from 'path';
 import type { OutputChannel } from 'vscode';
 import type { MCPClientConfig, MCPClientStatus } from './types.js';
@@ -52,6 +53,7 @@ export class MCPClient extends EventEmitter {
   private readonly callTimeoutMs: number;
   private readonly serverPath: string;
   private readonly logChannel?: OutputChannel;
+  private readonly extraEnv: Record<string, string>;
 
   // Buffer for partial lines from stdout
   private stdoutBuffer = '';
@@ -61,6 +63,7 @@ export class MCPClient extends EventEmitter {
     this.serverPath    = config.serverPath;
     this.callTimeoutMs = config.callTimeoutMs ?? 30_000;
     this.logChannel    = config.logChannel;
+    this.extraEnv      = config.env ?? {};
   }
 
   // --------------------------------------------------------------------------
@@ -84,12 +87,13 @@ export class MCPClient extends EventEmitter {
     this.setStatus('starting');
     this.log(`Starting MCP server: ${this.serverPath}`);
 
-    // Resolve tsx binary relative to node_modules
-    const tsxBin = this.resolveTsxBin();
+    // Resolve spawn command — always use node + tsx CLI (avoids .cmd EINVAL on Windows)
+    const { cmd, args: spawnArgs } = this.resolveSpawnCommand();
+    this.log(`spawn: ${cmd} ${spawnArgs.join(' ')}`);
 
-    this.process = spawn(tsxBin, [this.serverPath], {
+    this.process = spawn(cmd, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env },
+      env:   { ...process.env, ...this.extraEnv },
       shell: false,
     });
 
@@ -189,6 +193,13 @@ export class MCPClient extends EventEmitter {
    */
   async tool(name: string, args?: unknown): Promise<unknown> {
     const result = await this.call('tools/call', { name, arguments: args ?? {} });
+    // MCP tool registry wraps every result as { content: [{ type: 'text', text: JSON.stringify(data) }], isError? }
+    const wrapped = result as { content?: Array<{ type: string; text?: string }>; isError?: boolean };
+    if (Array.isArray(wrapped?.content) && wrapped.content[0]?.type === 'text' && wrapped.content[0].text != null) {
+      const text = wrapped.content[0].text;
+      if (wrapped.isError) throw new Error(text);
+      try { return JSON.parse(text); } catch { return text; }
+    }
     return result;
   }
 
@@ -228,24 +239,57 @@ export class MCPClient extends EventEmitter {
   // Helpers
   // --------------------------------------------------------------------------
 
-  private resolveTsxBin(): string {
-    // Try to find tsx in the repo's node_modules/.bin
+  /**
+   * Resolve how to invoke tsx.
+   * Uses `node <tsx-cli.mjs> <server>` to avoid Windows .cmd spawn issues.
+   * Falls back to `npx tsx <server>` (with shell:false friendly npx path) if not found.
+   */
+  private resolveSpawnCommand(): { cmd: string; args: string[] } {
     const serverDir = path.dirname(this.serverPath);
-    // Walk up to find node_modules/.bin/tsx
-    const candidates = [
-      path.join(serverDir, '..', '..', 'node_modules', '.bin', 'tsx'),
-      path.join(serverDir, '..', '..', '..', 'node_modules', '.bin', 'tsx'),
+    const nodeBin   = this.resolveSystemNode();
+
+    // Candidate paths for tsx's actual JS CLI entry
+    const tsxCandidates = [
+      path.join(serverDir, '..', '..', 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+      path.join(serverDir, '..', '..', '..', 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+      path.join(serverDir, '..', '..', '..', '..', 'node_modules', 'tsx', 'dist', 'cli.mjs'),
     ];
-    for (const c of candidates) {
-      try {
-        require.resolve(c);
-        return c;
-      } catch {
-        // not found at this path
+
+    for (const tsxCli of tsxCandidates) {
+      if (existsSync(tsxCli)) {
+        // Spawn: <real-node> <tsx-cli.mjs> <server-entry.ts>
+        return { cmd: nodeBin, args: [tsxCli, this.serverPath] };
       }
     }
-    // Fall back to global tsx / npx tsx
-    return process.platform === 'win32' ? 'npx.cmd' : 'npx';
+
+    // Fallback: npx.cmd on Windows needs shell:true — use cmd.exe /c npx instead
+    this.log('[warn] tsx/dist/cli.mjs not found, falling back to cmd /c npx tsx');
+    if (process.platform === 'win32') {
+      return { cmd: 'cmd.exe', args: ['/c', 'npx', 'tsx', this.serverPath] };
+    }
+    return { cmd: 'npx', args: ['tsx', this.serverPath] };
+  }
+
+  /**
+   * Find the real system Node.js binary.
+   * `process.execPath` inside VS Code extension host is Code.exe (Electron),
+   * which causes native-module ABI mismatches and ASAR stderr noise.
+   */
+  private resolveSystemNode(): string {
+    if (process.platform === 'win32') {
+      try {
+        const out = execFileSync('where', ['node'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+        const lines = out.trim().split('\n').map(l => l.trim()).filter(Boolean);
+        // Skip the Electron / VS Code binary if 'where node' picks it up
+        const real = lines.find(l => {
+          const lower = l.toLowerCase();
+          return !lower.includes('code.exe') && !lower.includes('microsoft vs code') && !lower.includes('electron');
+        });
+        if (real) return real;
+      } catch { /* fall through */ }
+    }
+    // Non-Windows or fallback: rely on PATH
+    return 'node';
   }
 
   private log(msg: string): void {

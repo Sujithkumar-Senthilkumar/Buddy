@@ -266,7 +266,7 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     // Copilot proxy — all subscribed models accessible via this single endpoint
     baseUrl:     process.env.GITHUB_COPILOT_API_URL ?? 'https://api.githubcopilot.com',
     // Default model — overridden per-request by MultiModelRouter
-    model:       'claude-sonnet-4-6',
+    model:       'gpt-4o',
     priority:    1,
     maxTokens:   4096,
     temperature: 0.7,

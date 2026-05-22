@@ -12,6 +12,7 @@ const TOPOLOGIES: SwarmTopology[] = ['hierarchical', 'mesh', 'adaptive', 'collec
 
 const statusColor = (status?: SwarmInfo['status']): string => {
   switch (status) {
+    case 'running':      return '#57a64a';
     case 'active':       return '#57a64a';
     case 'initializing': return '#f0ab00';
     case 'scaling':      return '#1ba1e2';

@@ -51,6 +51,7 @@ export class HybridBackend implements MemoryBackend {
   private readonly CACHE_MAX = 500;
 
   private initialized = false;
+  private initPromise: Promise<void> | null = null;
 
   constructor(
     sqlite: SQLiteBackend,
@@ -70,10 +71,26 @@ export class HybridBackend implements MemoryBackend {
 
   async initialize(): Promise<void> {
     if (this.initialized) return;
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = this._doInit();
+    try {
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
+    }
+  }
+
+  private async _doInit(): Promise<void> {
+    if (this.initialized) return;
     await Promise.all([this.sqlite.initialize(), this.lancedb.initialize()]);
     // Warm the embedding model so first store() isn't slow
     await this.embedder.warmup();
     this.initialized = true;
+  }
+
+  /** Lazy-init guard — call at the top of every public method. */
+  private async ensureInitialized(): Promise<void> {
+    if (!this.initialized) await this.initialize();
   }
 
   async close(): Promise<void> {
@@ -91,6 +108,7 @@ export class HybridBackend implements MemoryBackend {
    * Writes to SQLite (always) and LanceDB (if embedding available).
    */
   async store(memory: Memory): Promise<Memory> {
+    await this.ensureInitialized();
     // Auto-embed if missing
     if (!memory.embedding || memory.embedding.length === 0) {
       try {
@@ -121,6 +139,7 @@ export class HybridBackend implements MemoryBackend {
   }
 
   async update(memory: Memory): Promise<void> {
+    await this.ensureInitialized();
     // Re-embed on content change
     if (!memory.embedding || memory.embedding.length === 0) {
       try {
@@ -135,6 +154,7 @@ export class HybridBackend implements MemoryBackend {
   }
 
   async delete(id: string): Promise<void> {
+    await this.ensureInitialized();
     await Promise.all([this.sqlite.delete(id), this.lancedb.delete(id)]);
     this.retrieveCache.delete(id);
   }
@@ -148,6 +168,7 @@ export class HybridBackend implements MemoryBackend {
    * Checks in-memory cache first, then SQLite.
    */
   async retrieve(id: string): Promise<Memory | undefined> {
+    await this.ensureInitialized();
     // L1: in-memory cache
     const cached = this.retrieveCache.get(id);
     if (cached && cached.expiresAt > Date.now()) return cached.value;
@@ -163,6 +184,7 @@ export class HybridBackend implements MemoryBackend {
    * E.g. all memories from agent 'coder' in namespace 'auth'.
    */
   async query(q: MemoryQuery): Promise<Memory[]> {
+    await this.ensureInitialized();
     return this.sqlite.query(q);
   }
 
@@ -174,6 +196,7 @@ export class HybridBackend implements MemoryBackend {
     k: number,
     filter?: MemoryQuery,
   ): Promise<MemorySearchResult[]> {
+    await this.ensureInitialized();
     return this.lancedb.vectorSearch(embedding, k, filter);
   }
 
@@ -196,6 +219,7 @@ export class HybridBackend implements MemoryBackend {
     textQuery: string,
     options: HybridSearchOptions = {},
   ): Promise<MemorySearchResult[]> {
+    await this.ensureInitialized();
     const k = options.k ?? 10;
     const multiplier = options.candidateMultiplier ?? 2;
     const minSim = options.minSimilarity ?? 0;

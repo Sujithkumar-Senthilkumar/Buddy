@@ -16,7 +16,7 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type {
@@ -52,7 +52,10 @@ function resolveTsxExecArgv(): string[] {
   try {
     const require = createRequire(import.meta.url);
     const tsxEsm  = require.resolve('tsx/esm');
-    return ['--import', tsxEsm];
+    // Node.js --import requires a file:// URL on Windows; a bare Win32 path
+    // like 'd:\...\tsx\esm' is rejected as an unsupported URL scheme.
+    const tsxUrl  = pathToFileURL(tsxEsm).href;
+    return ['--import', tsxUrl];
   } catch {
     return [];
   }
@@ -77,8 +80,8 @@ interface PendingTask {
 // AgentProcess
 // ============================================================================
 
-/** Default timeout for a single task execution (30 seconds). */
-const TASK_TIMEOUT_MS = 30_000;
+/** Default timeout for a single task execution (90 seconds). */
+const TASK_TIMEOUT_MS = 90_000;
 
 export class AgentProcess extends EventEmitter {
   private proc:     ChildProcess | null = null;
@@ -304,8 +307,18 @@ export class AgentProcess extends EventEmitter {
         this.state.status      = 'idle'; // recoverable — agent still running
 
         const err = new Error(payload.message);
-        pending?.reject(err);
-        this.emit('error', err);
+        if (pending) {
+          // Error is delivered to the caller via the rejected promise;
+          // do NOT also emit 'error' or Node.js will throw if there is no
+          // listener (EventEmitter spec: unhandled 'error' = uncaught exception).
+          pending.reject(err);
+        } else {
+          // No pending task — emit so interested listeners (e.g. AgentPool)
+          // can log / handle, but only when there IS a listener.
+          if (this.listenerCount('error') > 0) {
+            this.emit('error', err);
+          }
+        }
         break;
       }
 

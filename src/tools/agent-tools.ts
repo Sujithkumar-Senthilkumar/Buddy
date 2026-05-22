@@ -111,8 +111,27 @@ export const agentTools: MCPTool[] = [
       }
 
       const manager = getAgentManager();
-      const state   = await manager.spawn(type, task, { namespace, maxTokens });
-      return stateToResponse(state);
+
+      // Spawn without inline task so we can capture the result synchronously
+      const state = await manager.spawn(type, undefined, { namespace, maxTokens });
+
+      let result:     string | undefined;
+      let durationMs: number | undefined;
+      let tokensUsed: number | undefined;
+
+      if (task) {
+        const taskResult = await manager.assignTask(state.id, task, namespace);
+        result     = taskResult.result;
+        durationMs = taskResult.durationMs;
+        tokensUsed = taskResult.tokensUsed;
+      }
+
+      return {
+        ...stateToResponse(manager.getAgent(state.id) ?? state),
+        result,
+        durationMs,
+        tokensUsed,
+      };
     },
     category: 'agent',
     tags: ['agent', 'lifecycle', 'spawn'],

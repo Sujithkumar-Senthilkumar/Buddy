@@ -52,13 +52,13 @@ export class MultiModelRouter {
    * The UI display name (e.g. "Claude Sonnet 4.6") may differ from the API ID.
    */
   private readonly routingTable = new Map<TaskType, string>([
-    ['code',     'claude-sonnet-4-6'],  // best reasoning for code generation
-    ['test',     'claude-haiku-4-5'],   // fast + cheap for test writing
-    ['review',   'claude-sonnet-4-6'],  // deep reasoning for code review
-    ['docs',     'claude-haiku-4-5'],   // fast for documentation
-    ['research', 'claude-sonnet-4-6'],  // broad knowledge + reasoning
-    ['security', 'claude-sonnet-4-6'],  // best for security analysis
-    ['general',  'claude-haiku-4-5'],   // default fast model
+    ['code',     'gpt-4o'],       // strong reasoning for code generation
+    ['test',     'gpt-4o-mini'],  // fast + cheap for test writing
+    ['review',   'gpt-4o'],       // deep reasoning for code review
+    ['docs',     'gpt-4o-mini'],  // fast for documentation
+    ['research', 'gpt-4o'],       // broad knowledge + reasoning
+    ['security', 'gpt-4o'],       // best for security analysis
+    ['general',  'gpt-4o-mini'],  // default fast model
   ]);
 
   /** Per-(taskType:model) performance stats */

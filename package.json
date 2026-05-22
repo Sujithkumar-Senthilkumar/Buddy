@@ -142,6 +142,16 @@
             "error"
           ],
           "description": "Log level for the Buddy MCP server."
+        },
+        "buddy.githubToken": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "GitHub personal access token (or Copilot token) used by agents to call the Copilot API. Leave blank to use VS Code's built-in GitHub authentication (recommended)."
+        },
+        "buddy.openaiApiKey": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "OpenAI API key used when `buddy.githubToken` is not set and VS Code GitHub auth is unavailable."
         }
       }
     },
@@ -164,13 +174,13 @@
   },
   "scripts": {
     "build": "pnpm -r build",
-    "build:extension": "tsup src/extension/extension.ts --format esm --external vscode --out-dir dist --dts",
+    "build:extension": "tsup src/extension/extension.ts --format esm --external vscode --out-dir dist --no-dts",
     "build:sidebar": "vite build --config vite.sidebar.config.ts",
     "build:all": "pnpm build:extension && pnpm build:sidebar",
     "test": "vitest run",
     "test:mcp": "vitest run src/mcp",
     "typecheck": "tsc --noEmit",
-    "package": "vsce package",
+    "package": "npx @vscode/vsce package",
     "mcp:start": "tsx src/mcp/server-entry.ts",
     "mcp:http": "tsx src/mcp/server-entry.ts --transport http --port 3000",
     "mcp:ws": "tsx src/mcp/server-entry.ts --transport websocket --port 3001"
@@ -184,7 +194,6 @@
     "@types/vscode": "^1.120.0",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^6.0.2",
-    "@vscode/vsce": "^3.9.1",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
     "tsup": "^8.5.1",

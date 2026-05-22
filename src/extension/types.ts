@@ -16,6 +16,8 @@ export interface MCPClientConfig {
   callTimeoutMs?: number;
   /** Log channel for debug output */
   logChannel?: import('vscode').OutputChannel;
+  /** Extra environment variables injected into the MCP server process */
+  env?: Record<string, string>;
 }
 
 export type MCPClientStatus = 'stopped' | 'starting' | 'ready' | 'error';
@@ -46,7 +48,7 @@ export interface AgentInfo {
 }
 
 export type SwarmTopology = 'hierarchical' | 'mesh' | 'adaptive' | 'collective' | 'hierarchical-mesh';
-export type SwarmStatus = 'initializing' | 'active' | 'scaling' | 'degraded' | 'stopped';
+export type SwarmStatus = 'initializing' | 'active' | 'scaling' | 'degraded' | 'stopped' | 'running';
 
 export interface SwarmInfo {
   swarmId: string;
@@ -67,12 +69,10 @@ export interface MemoryItem {
 }
 
 export interface SystemHealth {
-  healthy: boolean;
-  metrics: {
-    registeredTools: number;
-    activeSessions: number;
-    totalRequests: number;
-  };
+  status: string;
+  uptime: number;
+  sessions: number;
+  tools: number;
 }
 
 // ============================================================================
@@ -105,6 +105,7 @@ export type ExtensionToWebviewMessage =
 
 /** Messages sent FROM the sidebar webview TO the extension host */
 export type WebviewToExtensionMessage =
+  | { command: 'getStatus' }
   | { command: 'getAgents' }
   | { command: 'getSwarmStatus' }
   | { command: 'getMemory'; query?: string }

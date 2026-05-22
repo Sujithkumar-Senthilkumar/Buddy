@@ -55,12 +55,25 @@ export class LanceDBBackend implements MemoryBackend {
   private table!: lancedb.Table;
   private readonly storePath: string;
   private initialized = false;
+  private initPromise: Promise<void> | null = null;
 
   constructor(storePath = '.buddy/memory/vectors') {
     this.storePath = resolve(storePath);
   }
 
   async initialize(): Promise<void> {
+    if (this.initialized) return;
+    // Prevent concurrent initializations from racing
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = this._doInit();
+    try {
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
+    }
+  }
+
+  private async _doInit(): Promise<void> {
     if (this.initialized) return;
 
     if (!existsSync(this.storePath)) {
@@ -85,9 +98,18 @@ export class LanceDBBackend implements MemoryBackend {
           vector: new Array<number>(VECTOR_DIMS).fill(0),
         },
       ];
-      this.table = await this.db.createTable(TABLE_NAME, seed as unknown as Record<string, unknown>[]);
-      // Remove the seed row so the table is clean
-      await this.table.delete(`id = '__seed__'`);
+      try {
+        this.table = await this.db.createTable(TABLE_NAME, seed as unknown as Record<string, unknown>[]);
+        await this.table.delete(`id = '__seed__'`);
+      } catch (err: unknown) {
+        // Another process may have created the table between our tableNames() check
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('already exists')) {
+          this.table = await this.db.openTable(TABLE_NAME);
+        } else {
+          throw err;
+        }
+      }
     }
 
     this.initialized = true;

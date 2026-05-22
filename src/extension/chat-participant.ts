@@ -101,13 +101,32 @@ async function handleTask(
     stream.progress('Buddy is analysing your task...');
     if (token.isCancellationRequested) return;
 
-    const routeRaw = await mcpClient.tool('tasks/create', {
+    const taskRaw = await mcpClient.tool('tasks/create', {
       description: userMessage,
       type: 'code',
       priority: 'normal',
-    }) as RouteResult;
+    }) as {
+      id: string;
+      routeResult?: {
+        agents?:     string[];
+        useSwarm?:   boolean;
+        topology?:   string;
+        confidence?: number;
+        reason?:     string;
+      };
+    };
 
-    const route = routeRaw as RouteResult;
+    // tasks/create nests routing data under routeResult — unwrap it here
+    const route: RouteResult = {
+      taskId:      taskRaw.id,
+      description: userMessage,
+      agents:      (taskRaw.routeResult?.agents ?? ['coder']) as AgentType[],
+      useSwarm:    taskRaw.routeResult?.useSwarm  ?? false,
+      topology:    taskRaw.routeResult?.topology  as SwarmTopology | undefined,
+      confidence:  taskRaw.routeResult?.confidence ?? 0,
+      reason:      taskRaw.routeResult?.reason     ?? '',
+      status:      'pending',
+    };
 
     if (token.isCancellationRequested) return;
 
@@ -119,33 +138,40 @@ async function handleTask(
     stream.markdown(`**Confidence:** ${Math.round((route.confidence ?? 0) * 100)}%\n`);
     stream.markdown(`**Reason:** ${route.reason}\n\n`);
 
-    // ── Step 3: Init swarm if needed ────────────────────────────────────────
+    // ── Step 3: Init swarm if needed (reuse existing running swarm if available) ───
     if (route.useSwarm && route.agents.length > 1) {
-      stream.progress(`Initialising ${route.topology ?? 'hierarchical'} swarm with ${route.agents.length} agents...`);
-      if (token.isCancellationRequested) return;
-
-      await mcpClient.tool('swarm/init', {
-        topology:  route.topology ?? 'hierarchical',
-        maxAgents: route.agents.length + 1,
-        config: { consensusMechanism: 'majority', autoScaling: false },
-      });
+      const topology = route.topology ?? 'hierarchical';
+      type SwarmListResult = { swarms?: Array<{ swarmId: string; topology: string; status: string }> };
+      const swarmList = (await mcpClient.tool('swarm/status', {})) as SwarmListResult;
+      const existing = swarmList?.swarms?.find(
+        s => s.status === 'running' && s.topology === topology,
+      );
+      if (!existing) {
+        stream.progress(`Initialising ${topology} swarm with ${route.agents.length} agents...`);
+        if (token.isCancellationRequested) return;
+        await mcpClient.tool('swarm/init', {
+          topology,
+          maxAgents: route.agents.length + 1,
+          config: { consensusMechanism: 'majority', autoScaling: false },
+        });
+      }
     }
 
-    // ── Step 4: Spawn agents ────────────────────────────────────────────────
-    const agentIds: string[] = [];
+    // ── Step 4: Spawn agents in parallel and collect results ────────────────
+    stream.progress(`Running ${route.agents.join(', ')} agents in parallel...`);
 
-    for (const agentType of route.agents) {
-      if (token.isCancellationRequested) break;
-      stream.progress(`Spawning ${agentType} agent...`);
+    const agentResults = await Promise.all(
+      route.agents.map(async agentType => {
+        const agentResult = await mcpClient.tool('agent/spawn', {
+          agentType,
+          task:      userMessage,
+          namespace: route.taskId,
+        }) as { id: string; result?: string; durationMs?: number };
+        return { type: agentType, id: agentResult.id, result: agentResult.result, durationMs: agentResult.durationMs };
+      }),
+    );
 
-      const agentResult = await mcpClient.tool('agent/spawn', {
-        agentType,
-        task:      userMessage,
-        namespace: route.taskId,
-      }) as { id: string };
-
-      agentIds.push(agentResult.id);
-    }
+    const agentIds = agentResults.map(r => r.id);
 
     if (token.isCancellationRequested) {
       stream.markdown('*Task cancelled.*');
@@ -158,13 +184,16 @@ async function handleTask(
       context:   { task: userMessage, taskId: route.taskId },
     }) as { trajectoryId: string };
 
-    // ── Step 6: Show spawned agents ─────────────────────────────────────────
-    stream.markdown(`### Agents Running\n\n`);
-    for (let i = 0; i < agentIds.length; i++) {
-      stream.markdown(`- **${route.agents[i]}** agent \`${agentIds[i]}\` — working on task\n`);
+    // ── Step 6: Show agent results ──────────────────────────────────────────
+    for (const ar of agentResults) {
+      const ms = ar.durationMs != null ? ` _(${(ar.durationMs / 1000).toFixed(1)}s)_` : '';
+      stream.markdown(`### ${ar.type} agent \`${ar.id.slice(0, 8)}\`${ms}\n\n`);
+      if (ar.result?.trim()) {
+        stream.markdown(`${ar.result}\n\n`);
+      } else {
+        stream.markdown('_No output returned._\n\n');
+      }
     }
-
-    stream.markdown(`\n> Agents are working in parallel. Use \`/status\` to check progress.\n\n`);
 
     // ── Step 7: Search memory for relevant past results ─────────────────────
     stream.progress('Checking memory for relevant past work...');
@@ -235,9 +264,9 @@ async function handleSlashCommand(
 
     case 'status': {
       stream.progress('Fetching agent and swarm status...');
-      const [agentResult, swarmResult] = await Promise.all([
+      const [agentResult, swarmListResult] = await Promise.all([
         mcpClient.tool('agent/list', {}) as Promise<{ agents?: AgentInfo[] }>,
-        mcpClient.tool('swarm/status', {}) as Promise<SwarmInfo | null>,
+        mcpClient.tool('swarm/status', {}) as Promise<{ swarms?: SwarmInfo[]; total?: number; running?: number }>,
       ]);
 
       stream.markdown(`## Buddy — Agent Status\n\n`);
@@ -252,10 +281,15 @@ async function handleSlashCommand(
         }
       }
 
-      if (swarmResult) {
-        stream.markdown(`\n**Swarm:** \`${swarmResult.swarmId?.slice(0, 8) ?? 'N/A'}\` — ${swarmResult.topology} / ${swarmResult.status} (${swarmResult.agentCount} agents, ${swarmResult.activeTasks} active tasks)\n`);
-      } else {
+      const swarms = swarmListResult?.swarms ?? [];
+      if (swarms.length === 0) {
         stream.markdown('\n_No active swarm._\n');
+      } else {
+        stream.markdown(`\n**Swarms (${swarmListResult?.running ?? 0} running / ${swarmListResult?.total ?? 0} total)**\n\n`);
+        stream.markdown('| Swarm ID | Topology | Status | Agents |\n|---|---|---|---|\n');
+        for (const s of swarms) {
+          stream.markdown(`| \`${s.swarmId?.slice(0, 8) ?? '?'}\` | ${s.topology} | ${s.status} | ${s.agentCount} |\n`);
+        }
       }
       break;
     }
@@ -269,13 +303,15 @@ async function handleSlashCommand(
       }) as { results?: MemoryItem[] };
 
       stream.markdown(`## Buddy — Memory Search: "${query}"\n\n`);
-      const items = result?.results ?? [];
+      // Filter out entries with no meaningful content before rendering
+      const items = (result?.results ?? []).filter(m => m.content?.trim());
       if (items.length === 0) {
         stream.markdown('_No matching memories found._\n');
       } else {
         for (const m of items) {
           const sim = m.similarity != null ? ` _(${Math.round(m.similarity * 100)}%)_` : '';
-          stream.markdown(`**[${m.type ?? 'memory'}]**${sim} — ${m.namespace ? `\`${m.namespace}\`` : ''}\n> ${m.content.slice(0, 300)}\n\n`);
+          const ns  = m.namespace ? ` \`${m.namespace}\`` : '';
+          stream.markdown(`**[${m.type ?? 'memory'}]**${sim}${ns}\n> ${m.content.slice(0, 300)}\n\n`);
         }
       }
       break;
@@ -293,23 +329,60 @@ async function handleSlashCommand(
     }
 
     case 'swarm': {
-      const topology = (prompt.trim() || 'hierarchical') as SwarmTopology;
+      const TOPOLOGIES: SwarmTopology[] = [
+        'hierarchical', 'mesh', 'adaptive', 'collective', 'hierarchical-mesh',
+      ];
+      const parts = prompt.trim().split(/\s+/);
+      // First word is the topology only if it is a known topology value
+      const firstIsTopology = TOPOLOGIES.includes(parts[0] as SwarmTopology);
+      const topology: SwarmTopology = firstIsTopology
+        ? (parts[0] as SwarmTopology)
+        : 'hierarchical';
+      const task = firstIsTopology
+        ? parts.slice(1).join(' ')
+        : parts.join(' ');
+
       stream.progress(`Initialising ${topology} swarm...`);
       const result = await mcpClient.tool('swarm/init', {
         topology, maxAgents: 5, config: { consensusMechanism: 'majority' },
       }) as SwarmInfo;
-      stream.markdown(`**Swarm initialised:** \`${result.swarmId}\` (${result.topology})`);
+      stream.markdown(`**Swarm initialised:** \`${result.swarmId}\` (${result.topology})\n\n`);
+
+      // If a task was provided, spawn agents for it right away
+      if (task) {
+        stream.progress('Routing task to swarm agents...');
+        const taskRaw = await mcpClient.tool('tasks/create', {
+          description: task,
+          type: 'code',
+          priority: 'normal',
+        }) as { id: string; routeResult?: { agents?: string[] } };
+
+        const swarmAgents = (taskRaw.routeResult?.agents ?? ['coder']) as AgentType[];
+        for (const agentType of swarmAgents) {
+          if (token.isCancellationRequested) break;
+          stream.progress(`Spawning ${agentType} agent...`);
+          await mcpClient.tool('agent/spawn', {
+            agentType,
+            task,
+            namespace: taskRaw.id,
+          });
+        }
+        stream.markdown(`**Task queued** across ${swarmAgents.length} agents. Use \`/status\` to monitor.\n`);
+      }
       break;
     }
 
     case 'health': {
       stream.progress('Checking system health...');
-      const health = await mcpClient.tool('system/health', {}) as SystemHealth;
-      const icon = health.healthy ? '✅' : '⚠️';
-      stream.markdown(`## Buddy — System Health\n\n${icon} **${health.healthy ? 'Healthy' : 'Degraded'}**\n\n`);
-      stream.markdown(`- Registered tools: ${health.metrics.registeredTools}\n`);
-      stream.markdown(`- Active sessions: ${health.metrics.activeSessions}\n`);
-      stream.markdown(`- Total requests:  ${health.metrics.totalRequests}\n`);
+      const health = await mcpClient.tool('system/health', {}) as Record<string, unknown>;
+      const ok = health.status === 'ok';
+      const icon = ok ? '✅' : '⚠️';
+      const uptimeMs = typeof health.uptime === 'number' ? health.uptime : 0;
+      const uptimeSec = Math.floor(uptimeMs / 1000);
+      stream.markdown(`## Buddy — System Health\n\n${icon} **${ok ? 'Healthy' : 'Degraded'}**\n\n`);
+      stream.markdown(`- Registered tools: ${health.tools ?? '?'}\n`);
+      stream.markdown(`- Active sessions: ${health.sessions ?? '?'}\n`);
+      stream.markdown(`- Uptime: ${uptimeSec}s\n`);
       break;
     }
 
