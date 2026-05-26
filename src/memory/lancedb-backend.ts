@@ -24,6 +24,7 @@ import * as lancedb from '@lancedb/lancedb';
 import { existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Memory, MemoryQuery, MemorySearchResult, MemoryBackend } from './types.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Constants
@@ -57,8 +58,8 @@ export class LanceDBBackend implements MemoryBackend {
   private initialized = false;
   private initPromise: Promise<void> | null = null;
 
-  constructor(storePath = '.buddy/memory/vectors') {
-    this.storePath = resolve(storePath);
+  constructor(storePath?: string) {
+    this.storePath = resolve(storePath ?? getBuddyDir('memory/vectors'));
   }
 
   async initialize(): Promise<void> {

@@ -31,6 +31,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 import {
   FederationCoordinator,
@@ -264,7 +265,7 @@ export class FederationHub extends EventEmitter {
       endpoint:         config.endpoint,
       port:             config.port ?? 0,
       host:             config.host ?? '0.0.0.0',
-      identityDir:      config.identityDir ?? '.buddy/federation',
+      identityDir:      config.identityDir ?? getBuddyDir('federation'),
       staticPeers:      config.staticPeers ?? [],
       defaultMaxHops:   config.defaultMaxHops ?? 8,
       defaultMaxTokens: config.defaultMaxTokens ?? 0,  // 0 = unbounded

@@ -33,6 +33,7 @@ import type {
   Pattern,
   ReasoningChain,
 } from './types.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 const STATE_VERSION = '1.0.0';
 
@@ -43,8 +44,8 @@ const STATE_VERSION = '1.0.0';
 export class PersistentSONAState {
   private readonly statePath: string;
 
-  constructor(statePath = '.buddy/intelligence/sona-state.json') {
-    this.statePath = statePath;
+  constructor(statePath?: string) {
+    this.statePath = statePath ?? getBuddyDir('intelligence/sona-state.json');
   }
 
   // --------------------------------------------------------------------------

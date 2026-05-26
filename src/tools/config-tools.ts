@@ -9,12 +9,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { MCPTool } from '../mcp/types.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Storage
 // ============================================================================
 
-const CFG_DIR  = '.buddy/config';
+const getCfgDir = () => getBuddyDir('config');
 const CFG_FILE = 'buddy.json';
 
 export interface BuddyConfig {
@@ -40,8 +41,8 @@ const DEFAULT_CONFIG: BuddyConfig = {
   logLevel:        'info',
   maxAgents:       20,
   sonaEnabled:     true,
-  memoryPath:      '.buddy/memory',
-  cachePath:       '.buddy/cache',
+  get memoryPath() { return getBuddyDir('memory'); },
+  get cachePath()  { return getBuddyDir('cache'); },
   ollamaHost:      'http://localhost:11434',
   openaiBaseUrl:   'https://api.openai.com/v1',
   defaultNamespace: 'default',
@@ -49,7 +50,7 @@ const DEFAULT_CONFIG: BuddyConfig = {
   updatedAt:       new Date().toISOString(),
 };
 
-function cfgDir():  string { return resolve(CFG_DIR); }
+function cfgDir():  string { return resolve(getCfgDir()); }
 function cfgPath(): string { return join(cfgDir(), CFG_FILE); }
 
 function ensureDir(): void {

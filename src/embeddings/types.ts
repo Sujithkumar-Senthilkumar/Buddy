@@ -48,11 +48,13 @@ export interface EmbeddingServiceConfig {
   batchSize: number;
 }
 
+import { getBuddyDir } from '../utils/workspace-root.js';
+
 export const DEFAULT_EMBEDDING_CONFIG: EmbeddingServiceConfig = {
   model: 'Xenova/all-MiniLM-L6-v2',
   dimensions: 384,
   cacheEnabled: true,
-  cachePath: '.buddy/cache/embeddings',
+  get cachePath() { return getBuddyDir('cache/embeddings'); },
   batchSize: 32,
 };
 

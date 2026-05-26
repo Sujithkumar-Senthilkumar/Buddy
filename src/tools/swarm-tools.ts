@@ -11,12 +11,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Storage
 // ============================================================================
 
-const SWARM_DIR  = '.buddy/swarm';
+const getSwarmDir = () => getBuddyDir('swarm');
 const STATE_FILE = 'swarm-state.json';
 
 export type SwarmTopology =
@@ -55,7 +56,7 @@ interface SwarmStore {
   version: string;
 }
 
-function swarmDir(): string { return resolve(SWARM_DIR); }
+function swarmDir(): string { return resolve(getSwarmDir()); }
 function swarmPath(): string { return join(swarmDir(), STATE_FILE); }
 
 function ensureDir(): void {

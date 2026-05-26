@@ -22,6 +22,21 @@ export interface MCPClientConfig {
 
 export type MCPClientStatus = 'stopped' | 'starting' | 'ready' | 'error';
 
+/**
+ * Shared interface implemented by both MCPClient (child-process) and
+ * InProcessMCPClient.  All extension consumers (chat-participant,
+ * event-hooks, sidebar panel) depend on this rather than the concrete class.
+ */
+export interface IBuddyClient {
+  readonly status: MCPClientStatus;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  restart(): Promise<void>;
+  tool(name: string, args: Record<string, unknown>): Promise<unknown>;
+  on(event: 'statusChanged', listener: (status: MCPClientStatus) => void): this;
+  on(event: string, listener: (...args: unknown[]) => void): this;
+}
+
 export interface MCPCallResult {
   success: boolean;
   data?: unknown;

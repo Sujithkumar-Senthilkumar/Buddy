@@ -14,7 +14,7 @@
  */
 
 import * as vscode from 'vscode';
-import type { MCPClient } from './mcp-client.js';
+import type { IBuddyClient } from './types.js';
 
 // ============================================================================
 // Debounce helper (avoids flooding on rapid keystrokes)
@@ -37,7 +37,7 @@ function debounce<T extends (...args: Parameters<T>) => void>(
 
 export function registerEventHooks(
   context: vscode.ExtensionContext,
-  mcpClient: MCPClient,
+  mcpClient: IBuddyClient,
 ): void {
 
   // Guard: only fire hooks when MCP is ready
@@ -156,7 +156,7 @@ export function registerEventHooks(
 // ============================================================================
 
 async function safeTool(
-  client: MCPClient,
+  client: IBuddyClient,
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<void> {

@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { Memory, MemoryQuery, MemorySearchResult, MemoryBackend } from './types.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // Load better-sqlite3 via createRequire (CJS module from ESM bundle).
 // Everything now runs in the single extension host process (Electron ABI 140).
@@ -102,8 +103,8 @@ export class SQLiteBackend implements MemoryBackend {
   private db!: import('better-sqlite3').Database;
   private readonly dbPath: string;
 
-  constructor(dbPath = '.buddy/memory/buddy.db') {
-    this.dbPath = resolve(dbPath);
+  constructor(dbPath?: string) {
+    this.dbPath = resolve(dbPath ?? getBuddyDir('memory/buddy.db'));
   }
 
   async initialize(): Promise<void> {

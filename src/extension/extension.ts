@@ -20,6 +20,7 @@ import { BuddyDashboardPanel } from './sidebar/panel.js';
 import type { BuddyConfig } from './types.js';
 import { DEFAULT_BUDDY_CONFIG } from './types.js';
 import { getHybridBackend } from '../memory/index.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Module-level state (alive for the extension lifetime)
@@ -98,14 +99,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   if (githubToken)  mcpEnv['GITHUB_TOKEN']   = githubToken;
   if (openaiApiKey) mcpEnv['OPENAI_API_KEY']  = openaiApiKey;
 
-  // ── Initialise HybridBackend singleton with the correct VS Code storage path ─
-  // Must happen BEFORE mcpClient.start() so that all tool handlers that call
-  // getHybridBackend() share this same instance pointing at the right DB file.
-  const dbStorageDir = context.globalStorageUri.fsPath;
-  mkdirSync(dbStorageDir, { recursive: true });
-  const dbPath = path.join(dbStorageDir, 'buddy.db');
-  getHybridBackend({ dbPath });
-  outputChannel.appendLine(`Memory DB: ${dbPath}`);
+  // ── Resolve workspace root for project-scoped .buddy/ storage ────────────
+  // Priority:
+  //   1. First open workspace folder  (e.g. d:\work\my-project)
+  //   2. VS Code per-workspace storage (when a single file is open, no folder)
+  //   3. Global storage                (absolute last fallback)
+  //
+  // This ensures Project A and Project B NEVER share the same SQLite DB,
+  // vector store, swarm state, tasks, sessions, or SONA state.
+  const workspaceRoot: string =
+    vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ??
+    context.storageUri?.fsPath ??
+    context.globalStorageUri.fsPath;
+
+  // Set the env var BEFORE mcpClient.start() so every in-process tool handler
+  // and every forked agent child process reads the correct workspace root when
+  // it calls getBuddyDir() / getWorkspaceRoot().
+  process.env['BUDDY_WORKSPACE_ROOT'] = workspaceRoot;
+  mcpEnv['BUDDY_WORKSPACE_ROOT']      = workspaceRoot;
+
+  // ── Initialise HybridBackend singleton — workspace-scoped paths ──────────
+  // Both SQLite and LanceDB now live inside the current project's .buddy folder.
+  // Switching to a different project window creates a fresh activation with a
+  // different workspaceRoot → completely isolated DB files.
+  const dbPath     = getBuddyDir('memory/buddy.db');
+  const vectorPath = getBuddyDir('memory/vectors');
+  mkdirSync(path.dirname(dbPath),  { recursive: true });
+  mkdirSync(vectorPath,             { recursive: true });
+  getHybridBackend({ dbPath, vectorPath });
+  outputChannel.appendLine(`Workspace root : ${workspaceRoot}`);
+  outputChannel.appendLine(`Memory DB      : ${dbPath}`);
+  outputChannel.appendLine(`Vector DB      : ${vectorPath}`);
 
   // Use the in-process client — all MCP tools run directly in the extension
   // host. This means a single process, a single AgentManager/HybridBackend

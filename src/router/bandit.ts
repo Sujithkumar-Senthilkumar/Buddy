@@ -15,13 +15,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { AgentType, TaskType, AgentTaskStats, BanditState } from './types.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Constants
 // ============================================================================
 
-const STORE_DIR  = '.buddy/router';
-const STORE_FILE = 'bandit-stats.json';
+const getStoreDir = () => getBuddyDir('router');
+const STORE_FILE  = 'bandit-stats.json';
 
 /** UCB1 exploration constant. sqrt(2) is the standard default. */
 const EXPLORATION_C = Math.SQRT2;
@@ -33,7 +34,7 @@ const MIN_TRIALS_FOR_CONFIDENCE = 3;
 // Storage
 // ============================================================================
 
-function storeDir():  string { return resolve(STORE_DIR); }
+function storeDir():  string { return resolve(getStoreDir()); }
 function storePath(): string { return join(storeDir(), STORE_FILE); }
 
 function ensureDir(): void {

@@ -47,6 +47,7 @@ import { createGossipConsensus }  from './consensus/gossip.js';
 import type { MessageBus }        from './message-bus.js';
 import type { TopologyManager }   from './topology-manager.js';
 import type { QueenCoordinator }  from './queen-coordinator.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 import type {
   ConsensusAlgorithm,
   ConsensusProposal,
@@ -70,7 +71,7 @@ import type {
 // Constants
 // ============================================================================
 
-const SWARM_DIR     = '.buddy/swarm';
+const getSwarmDir   = () => getBuddyDir('swarm');
 const STATE_FILE    = 'swarm-state.json';
 const ORPHAN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
@@ -127,7 +128,7 @@ export class SwarmCoordinator extends EventEmitter {
   // Persistence helpers
   // --------------------------------------------------------------------------
 
-  private storeDir():  string { return resolve(SWARM_DIR); }
+  private storeDir():  string { return resolve(getSwarmDir()); }
   private storePath(): string { return join(this.storeDir(), STATE_FILE); }
 
   private ensureDir(): void {

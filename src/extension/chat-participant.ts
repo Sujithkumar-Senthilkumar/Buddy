@@ -23,7 +23,7 @@
 
 import * as vscode from 'vscode';
 import { getSparcOrchestrator } from '../intelligence/sparc-orchestrator.js';
-import type { MCPClient } from './mcp-client.js';
+import type { IBuddyClient } from './types.js';
 import type {
   AgentType,
   AgentInfo,
@@ -37,7 +37,7 @@ import type {
 
 export function registerChatParticipant(
   context: vscode.ExtensionContext,
-  mcpClient: MCPClient,
+  mcpClient: IBuddyClient,
 ): void {
   const participant = vscode.chat.createChatParticipant(
     'buddy.agent',
@@ -55,7 +55,7 @@ export function registerChatParticipant(
         return handleSlashCommand(cmd, request.prompt, mcpClient, stream, token);
       }
 
-      return handleTask(request.prompt, mcpClient, stream, token);
+      return handleTask(request, mcpClient, stream, token);
     },
   );
 
@@ -79,31 +79,203 @@ export function registerChatParticipant(
 }
 
 // ============================================================================
-// Main task handler — SPARC orchestration
+// Intent classification — uses the active chat model (request.model)
+// so any phrasing works, no hardcoded patterns
+// ============================================================================
+
+type MessageIntent = 'memory-store' | 'build-task' | 'chat';
+
+async function classifyIntent(
+  message: string,
+  model: vscode.LanguageModelChat,
+  token: vscode.CancellationToken,
+): Promise<MessageIntent> {
+
+  const prompt =
+    `You are an intent classifier for an AI coding assistant called Buddy.\n` +
+    `Classify the following user message into EXACTLY ONE of these categories:\n\n` +
+    `  memory-store  — user wants to save a fact, preference, or personal info for later\n` +
+    `  build-task    — user wants to build, create, implement, design, or fix something (triggers full SPARC pipeline)\n` +
+    `  chat          — general question, recall/retrieval query, greeting, or anything else\n\n` +
+    `Rules:\n` +
+    `- Reply with ONLY the category name, nothing else — no explanation, no punctuation.\n` +
+    `- When in doubt between build-task and chat, choose chat (safer default).\n\n` +
+    `Message: "${message.replace(/"/g, "'")}"`;
+
+  try {
+    const chunks: string[] = [];
+    const response = await model.sendRequest(
+      [vscode.LanguageModelChatMessage.User(prompt)],
+      {},
+      token,
+    );
+    for await (const chunk of response.text) chunks.push(chunk);
+    const raw = chunks.join('').trim().toLowerCase();
+
+    if (raw.includes('memory-store'))  return 'memory-store';
+    if (raw.includes('build-task'))    return 'build-task';
+    return 'chat';
+  } catch {
+    // If classification fails (model unavailable etc.), fall back to chat — never
+    // accidentally fire the full SPARC pipeline on an unclassified message.
+    return 'chat';
+  }
+}
+
+// ============================================================================
+// Main task handler
 // ============================================================================
 
 async function handleTask(
-  userMessage: string,
-  _mcpClient: MCPClient,
+  request: vscode.ChatRequest,
+  mcpClient: IBuddyClient,
   stream: vscode.ChatResponseStream,
   token: vscode.CancellationToken,
 ): Promise<vscode.ChatResult | void> {
 
+  const userMessage = request.prompt;
+
   if (!userMessage.trim()) {
     stream.markdown(
-      'Please describe a task for Buddy to work on.\n\n' +
-      '**Example:** `@buddy build a C# ASP.NET Core JWT auth REST API`\n\n' +
-      'Buddy will automatically run the full SPARC pipeline:\n' +
-      '1. **Specification** — requirements & acceptance criteria\n' +
-      '2. **Pseudocode** — algorithm design\n' +
-      '3. **Architecture** — module structure & API contracts\n' +
-      '4. **Refinement** — code + tests + security (parallel)\n' +
-      '5. **Completion** — validation & docs\n',
+      'Hi! What can Buddy help with?\n\n' +
+      '**Examples:**\n' +
+      '- `@buddy build a REST API with JWT auth` — runs the full SPARC pipeline\n' +
+      '- `@buddy remember my favourite language is TypeScript` — stores to memory\n' +
+      '- `@buddy what do you know about me?` — searches memory\n' +
+      '- `@buddy how does the swarm topology work?` — general question\n',
     );
     return;
   }
 
-  return runSparc(userMessage, stream, token);
+  stream.progress('Thinking…');
+  const intent = await classifyIntent(userMessage, request.model, token);
+
+  if (intent === 'memory-store')  return handleMemoryStore(userMessage, mcpClient, stream);
+  if (intent === 'build-task')    return runSparc(userMessage, stream, token);
+
+  // intent === 'chat' — includes recall queries: fetch ALL user memories + semantic
+  // search, inject as context, let the LLM synthesise a natural answer.
+  return handleChat(userMessage, request.model, mcpClient, stream, token);
+}
+
+// ============================================================================
+// Chat handler — general conversation with memory context injected
+// ============================================================================
+
+async function handleChat(
+  userMessage: string,
+  model: vscode.LanguageModelChat,
+  mcpClient: IBuddyClient,
+  stream: vscode.ChatResponseStream,
+  token: vscode.CancellationToken,
+): Promise<vscode.ChatResult | void> {
+
+  // ── Fetch memory context ─────────────────────────────────────────────────────────────
+  // Two-track fetch so recall queries always surface user facts:
+  //   Track A — semantic search  (threshold 0 = return everything, LLM judges relevance)
+  //   Track B — list all user-namespace facts directly (bypasses vector similarity)
+  // Both are merged + deduplicated before being injected into the prompt.
+  let memoryContext = '';
+  if (mcpClient.status === 'ready') {
+    try {
+      const [searchResult, listResult] = await Promise.all([
+        mcpClient.tool('memory/search', {
+          query: userMessage, topK: 8, threshold: 0,
+        }) as Promise<{ results?: MemoryItem[] }>,
+        mcpClient.tool('memory/list', {
+          namespace: 'user', limit: 20,
+        }) as Promise<{ entries?: MemoryItem[] }>,
+      ]);
+
+      // Merge, deduplicate by id, exclude internal system namespaces
+      const INTERNAL_NS = /^(sona-|sparc-[a-z0-9]+$|system)/;
+      const seen = new Set<string>();
+      const allItems: MemoryItem[] = [
+        ...(searchResult?.results ?? []),
+        ...(listResult?.entries   ?? []),
+      ].filter(m => {
+        if (!m.content?.trim()) return false;
+        if (m.namespace && INTERNAL_NS.test(m.namespace)) return false;
+        if (seen.has(m.id ?? m.content)) return false;
+        seen.add(m.id ?? m.content);
+        return true;
+      });
+
+      if (allItems.length > 0) {
+        memoryContext =
+          `\n\nStored facts Buddy knows about the user and this project:\n` +
+          allItems.map(m => `- ${m.content}`).join('\n');
+      }
+    } catch { /* memory unavailable — answer without it */ }
+  }
+
+  const prompt =
+    `You are Buddy, a multi-agent AI assistant embedded in VS Code.\n` +
+    `Answer the user's question helpfully and concisely.\n` +
+    `If the question is about building or coding, mention that the user can use @buddy /sparc to run the full pipeline.` +
+    memoryContext +
+    `\n\nUser: ${userMessage}`;
+
+  try {
+    const response = await model.sendRequest(
+      [vscode.LanguageModelChatMessage.User(prompt)],
+      {},
+      token,
+    );
+    for await (const chunk of response.text) {
+      if (token.isCancellationRequested) break;
+      stream.markdown(chunk);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    stream.markdown(`**Buddy:** Sorry, I couldn't answer that right now. (${msg})`);
+  }
+}
+
+// ============================================================================
+// Memory store handler — "remember that…"
+// ============================================================================
+
+async function handleMemoryStore(
+  userMessage: string,
+  mcpClient: IBuddyClient,
+  stream: vscode.ChatResponseStream,
+): Promise<vscode.ChatResult | void> {
+
+  stream.progress('Storing to memory…');
+
+  // Strip common preamble words so we store the clean fact
+  const cleaned = userMessage
+    .replace(/^(remember that|remember|note that|don'?t forget|keep in mind|fyi[,:]?\s*|just so you know[,:]?\s*)/i, '')
+    .trim();
+
+  if (mcpClient.status !== 'ready') {
+    // MCP not up yet — store directly via the backend module
+    const { getHybridBackend, generateMemoryId } = await import('../memory/index.js');
+    const b = await getHybridBackend();
+    const stored = await b.store({
+      id:        generateMemoryId(),
+      content:   cleaned,
+      type:      'fact',
+      namespace: 'user',
+      tier:      'episodic',
+      timestamp: new Date(),
+    });
+    stream.markdown(`**Stored:** ${cleaned}\n\n_ID: \`${stored.id}\`_`);
+    return;
+  }
+
+  const result = await mcpClient.tool('memory/store', {
+    content:   cleaned,
+    namespace: 'user',
+    type:      'fact',
+  }) as { id: string; vectorized: boolean };
+
+  stream.markdown(
+    `**Stored to memory** ✓\n\n` +
+    `> ${cleaned}\n\n` +
+    `_ID: \`${result.id}\` · vectorized: ${result.vectorized}_`,
+  );
 }
 
 // ============================================================================
@@ -195,7 +367,7 @@ async function runSparc(
 async function handleSlashCommand(
   command: string,
   prompt: string,
-  mcpClient: MCPClient,
+  mcpClient: IBuddyClient,
   stream: vscode.ChatResponseStream,
   token: vscode.CancellationToken,
 ): Promise<vscode.ChatResult | void> {

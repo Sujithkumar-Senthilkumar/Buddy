@@ -13,7 +13,7 @@
  */
 
 import * as vscode from 'vscode';
-import type { MCPClient } from '../mcp-client.js';
+import type { IBuddyClient } from '../types.js';
 import type {
   WebviewToExtensionMessage,
   ExtensionToWebviewMessage,
@@ -38,7 +38,7 @@ export class BuddyDashboardPanel implements vscode.WebviewViewProvider {
 
   constructor(
     private readonly extensionUri: vscode.Uri,
-    private readonly mcpClient: MCPClient,
+    private readonly mcpClient: IBuddyClient,
   ) {}
 
   // --------------------------------------------------------------------------

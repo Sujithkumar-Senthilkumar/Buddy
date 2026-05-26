@@ -13,12 +13,13 @@ import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
 import { getHooksDaemon } from '../hooks/index.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Storage
 // ============================================================================
 
-const WORKERS_DIR = '.buddy/workers';
+const getWorkersDir = () => getBuddyDir('workers');
 const STATE_FILE  = 'state.json';
 
 export type WorkerType =
@@ -65,7 +66,7 @@ interface WorkerState {
   version:  string;
 }
 
-function workersDir():  string { return resolve(WORKERS_DIR); }
+function workersDir():  string { return resolve(getWorkersDir()); }
 function workersPath(): string { return join(workersDir(), STATE_FILE); }
 
 function ensureDir(): void {

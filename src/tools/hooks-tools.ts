@@ -13,12 +13,13 @@ import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
 import { getHooksDaemon } from '../hooks/index.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Storage
 // ============================================================================
 
-const HOOKS_DIR  = '.buddy/hooks';
+const getHooksDir = () => getBuddyDir('hooks');
 const STATE_FILE = 'state.json';
 
 export type HookType =
@@ -49,7 +50,7 @@ interface HooksState {
   version: string;
 }
 
-function hooksDir():  string { return resolve(HOOKS_DIR); }
+function hooksDir():  string { return resolve(getHooksDir()); }
 function hooksPath(): string { return join(hooksDir(), STATE_FILE); }
 
 function ensureDir(): void {

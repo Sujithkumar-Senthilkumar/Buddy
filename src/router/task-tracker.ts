@@ -15,12 +15,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { Task, TaskType, TaskPriority, TaskStatus, RouteResult } from './types.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Storage — same path used by Phase 2 task-tools.ts
 // ============================================================================
 
-const TASKS_DIR  = '.buddy/tasks';
+const getTasksDir = () => getBuddyDir('tasks');
 const STORE_FILE = 'store.json';
 
 interface TaskStore {
@@ -48,7 +49,7 @@ interface SerializedTask {
   completedAt?: string;
 }
 
-function tasksDir():  string { return resolve(TASKS_DIR); }
+function tasksDir():  string { return resolve(getTasksDir()); }
 function tasksPath(): string { return join(tasksDir(), STORE_FILE); }
 
 function ensureDir(): void {

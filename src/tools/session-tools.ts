@@ -11,12 +11,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Storage
 // ============================================================================
 
-const SESSIONS_DIR = '.buddy/sessions';
+const getSessionsDir = () => getBuddyDir('sessions');
 
 export interface SessionSnapshot {
   id: string;
@@ -31,7 +32,7 @@ export interface SessionSnapshot {
   version: string;
 }
 
-function sessionsDir(): string { return resolve(SESSIONS_DIR); }
+function sessionsDir(): string { return resolve(getSessionsDir()); }
 function sessionPath(id: string): string { return join(sessionsDir(), `${id}.json`); }
 
 function ensureDir(): void {

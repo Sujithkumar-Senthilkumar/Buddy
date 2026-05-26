@@ -15,12 +15,13 @@ import { randomBytes } from 'node:crypto';
 import type { MCPTool } from '../mcp/types.js';
 import { getRouter } from '../router/router.js';
 import type { TaskType as RouterTaskType, TaskPriority as RouterPriority, AgentType as RouterAgentType } from '../router/types.js';
+import { getBuddyDir } from '../utils/workspace-root.js';
 
 // ============================================================================
 // Storage
 // ============================================================================
 
-const TASKS_DIR  = '.buddy/tasks';
+const getTasksDir = () => getBuddyDir('tasks');
 const STORE_FILE = 'store.json';
 
 export type TaskType     = 'code' | 'test' | 'review' | 'research' | 'docs' | 'deploy';
@@ -51,7 +52,7 @@ interface TaskStore {
   version: string;
 }
 
-function tasksDir():  string { return resolve(TASKS_DIR); }
+function tasksDir():  string { return resolve(getTasksDir()); }
 function tasksPath(): string { return join(tasksDir(), STORE_FILE); }
 
 function ensureDir(): void {

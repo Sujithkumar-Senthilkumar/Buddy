@@ -13,6 +13,8 @@
  * Disk entries are never auto-deleted (they are cheap and reusable).
  */
 
+import { getBuddyDir } from '../utils/workspace-root.js';
+
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -31,8 +33,8 @@ export class PersistentCache {
   private hits = 0;
   private misses = 0;
 
-  constructor(cachePath: string, maxMemSize = 1000) {
-    this.cachePath = cachePath;
+  constructor(cachePath?: string, maxMemSize = 1000) {
+    this.cachePath = cachePath ?? getBuddyDir('cache/embeddings');
     this.maxMemSize = maxMemSize;
     this.ensureCacheDir();
   }
