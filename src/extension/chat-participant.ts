@@ -23,6 +23,7 @@
 
 import * as vscode from 'vscode';
 import { getSparcOrchestrator } from '../intelligence/sparc-orchestrator.js';
+import type { SparcPhaseNumber } from '../intelligence/sparc-orchestrator.js';
 import type { IBuddyClient } from './types.js';
 import type {
   AgentType,
@@ -52,7 +53,7 @@ export function registerChatParticipant(
 
       const cmd = request.command;
       if (cmd) {
-        return handleSlashCommand(cmd, request.prompt, mcpClient, stream, token);
+        return handleSlashCommand(cmd, request.prompt, request.model, mcpClient, stream, token);
       }
 
       return handleTask(request, mcpClient, stream, token);
@@ -95,11 +96,21 @@ async function classifyIntent(
     `You are an intent classifier for an AI coding assistant called Buddy.\n` +
     `Classify the following user message into EXACTLY ONE of these categories:\n\n` +
     `  memory-store  — user wants to save a fact, preference, or personal info for later\n` +
-    `  build-task    — user wants to build, create, implement, design, or fix something (triggers full SPARC pipeline)\n` +
-    `  chat          — general question, recall/retrieval query, greeting, or anything else\n\n` +
+    `                  Examples: "remember I use pnpm", "my name is Alex", "note that I prefer tabs"\n\n` +
+    `  build-task    — user wants to BUILD or CREATE something NEW from scratch that does not yet exist.\n` +
+    `                  This triggers a full 5-phase SPARC pipeline (spec → pseudocode → architecture → code → review).\n` +
+    `                  Only use this when the user is starting a brand-new feature, system, or project.\n` +
+    `                  Examples: "build a REST API", "create a JWT auth module", "implement a rate limiter"\n\n` +
+    `  chat          — everything else: debugging errors, fixing existing code, explaining code, answering questions,\n` +
+    `                  reviewing output, asking what was done, recalling memory, or any message that contains\n` +
+    `                  error output / stack traces / terminal output / test results.\n` +
+    `                  Examples: "why is this test failing", "fix this TypeScript error", "explain this function",\n` +
+    `                  "what have I done", any pasted error log or terminal output\n\n` +
     `Rules:\n` +
     `- Reply with ONLY the category name, nothing else — no explanation, no punctuation.\n` +
-    `- When in doubt between build-task and chat, choose chat (safer default).\n\n` +
+    `- If the message contains an error message, stack trace, or terminal output → always chat.\n` +
+    `- If the message asks to fix/debug/explain existing code → always chat.\n` +
+    `- When in doubt between build-task and chat → choose chat (safer default).\n\n` +
     `Message: "${message.replace(/"/g, "'")}"`;
 
   try {
@@ -151,7 +162,7 @@ async function handleTask(
   const intent = await classifyIntent(userMessage, request.model, token);
 
   if (intent === 'memory-store')  return handleMemoryStore(userMessage, mcpClient, stream);
-  if (intent === 'build-task')    return runSparc(userMessage, stream, token);
+  if (intent === 'build-task')    return runSparc(userMessage, request.model, stream, token);
 
   // intent === 'chat' — includes recall queries: fetch ALL user memories + semantic
   // search, inject as context, let the LLM synthesise a natural answer.
@@ -180,15 +191,17 @@ async function handleChat(
     try {
       const [searchResult, listResult] = await Promise.all([
         mcpClient.tool('memory/search', {
-          query: userMessage, topK: 8, threshold: 0,
+          query: userMessage, topK: 15, threshold: 0,
         }) as Promise<{ results?: MemoryItem[] }>,
         mcpClient.tool('memory/list', {
           namespace: 'user', limit: 20,
         }) as Promise<{ entries?: MemoryItem[] }>,
       ]);
 
-      // Merge, deduplicate by id, exclude internal system namespaces
-      const INTERNAL_NS = /^(sona-|sparc-[a-z0-9]+$|system)/;
+      // Merge, deduplicate by id, exclude verbose internal namespaces.
+      // sparc-<id>-sparc-* sub-namespaces are filtered (phase code, gate JSON, state blobs).
+      // Top-level sparc-<id> completion summaries are kept — they answer "what have I done".
+      const INTERNAL_NS = /^(sona-|sparc-[a-z0-9]+-sparc-|system)/;
       const seen = new Set<string>();
       const allItems: MemoryItem[] = [
         ...(searchResult?.results ?? []),
@@ -284,6 +297,7 @@ async function handleMemoryStore(
 
 async function runSparc(
   task: string,
+  model: vscode.LanguageModelChat,
   stream: vscode.ChatResponseStream,
   token: vscode.CancellationToken,
 ): Promise<vscode.ChatResult | void> {
@@ -299,6 +313,11 @@ async function runSparc(
 
   try {
     const orchestrator = getSparcOrchestrator();
+
+    // Track artifacts from all phases so implementWithLLM has full context
+    const artifacts: Partial<Record<SparcPhaseNumber, string>> = {};
+    // Latest phase-4 artifact (updated each time a phase-result for phase 4 fires)
+    let phase4Artifact = '';
 
     for await (const event of orchestrator.run(task, namespace)) {
       if (token.isCancellationRequested) {
@@ -325,10 +344,19 @@ async function runSparc(
           if (event.artifact?.trim()) {
             stream.markdown(`${event.artifact}\n\n`);
           }
+          // Store every artifact so implementWithLLM has full context
+          if (event.phase !== undefined && event.artifact) {
+            artifacts[event.phase] = event.artifact;
+            if (event.phase === 4) phase4Artifact = event.artifact;
+          }
           break;
 
         case 'gate-pass':
           stream.markdown(`> ✅ **Gate ${event.phase} passed** — ${event.phaseName}\n\n`);
+          // Phase 4 gate passed — hand off to the LLM to write implementation files
+          if (event.phase === 4 && phase4Artifact) {
+            await implementWithLLM(phase4Artifact, artifacts, task, model, stream, token);
+          }
           break;
 
         case 'gate-fail':
@@ -361,12 +389,178 @@ async function runSparc(
 }
 
 // ============================================================================
+// Phase 4 — LLM-driven file writing
+// Passes SPARC output to the active chat model with a write_file tool.
+// The LLM decides file paths and content; we write them to the workspace.
+// ============================================================================
+
+async function implementWithLLM(
+  phase4Artifact: string,
+  allArtifacts: Partial<Record<SparcPhaseNumber, string>>,
+  task: string,
+  model: vscode.LanguageModelChat,
+  stream: vscode.ChatResponseStream,
+  token: vscode.CancellationToken,
+): Promise<void> {
+
+  const workspaceFolders = vscode.workspace.workspaceFolders;
+  if (!workspaceFolders?.length) {
+    stream.markdown('_No workspace folder open — skipping file generation._\n');
+    return;
+  }
+  const workspaceRoot = workspaceFolders[0].uri;
+
+  stream.markdown('\n### Writing Implementation Files\n\n');
+  stream.progress('Generating files…');
+
+  // ── Tool definition ──────────────────────────────────────────────────────
+  const writeTool: vscode.LanguageModelChatTool = {
+    name: 'write_file',
+    description:
+      'Create or overwrite a file in the current workspace. ' +
+      'Use paths relative to the workspace root (e.g. src/auth/jwt.ts). ' +
+      'Write complete, working file content — no placeholders or TODOs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Relative file path from workspace root, e.g. src/auth.ts',
+        },
+        content: {
+          type: 'string',
+          description: 'Complete file content to write',
+        },
+      },
+      required: ['path', 'content'],
+    },
+  };
+
+  // ── Build context prompt ─────────────────────────────────────────────────
+  const cap = (s: string, n: number) =>
+    s.length > n ? s.slice(0, n) + '\n…[truncated]' : s;
+
+  const contextText = [
+    `You are an implementation agent. Your task: "${task}"`,
+    ``,
+    `Based on the SPARC pipeline output below, write ALL necessary files to fully implement the feature.`,
+    `Use the write_file tool for EACH file. Use relative paths from the workspace root.`,
+    `Write complete, working code. No placeholders, no TODOs.`,
+    ``,
+    `## Specification (Phase 1)`,
+    cap(allArtifacts[1] ?? '(not available)', 2_000),
+    ``,
+    `## Architecture (Phase 3)`,
+    cap(allArtifacts[3] ?? '(not available)', 2_000),
+    ``,
+    `## Coder + Tester + Security Output (Phase 4)`,
+    cap(phase4Artifact, 5_000),
+  ].join('\n');
+
+  const messages: vscode.LanguageModelChatMessage[] = [
+    vscode.LanguageModelChatMessage.User(contextText),
+  ];
+
+  // ── Tool-calling loop ────────────────────────────────────────────────────
+  // Each iteration: model responds → we execute any write_file calls → feed
+  // results back → model continues until it calls no more tools.
+  // Cap at 20 iterations to avoid runaway usage.
+  for (let iter = 0; iter < 20; iter++) {
+    if (token.isCancellationRequested) break;
+
+    let response: Awaited<ReturnType<typeof model.sendRequest>>;
+    try {
+      response = await model.sendRequest(
+        messages,
+        { tools: [writeTool], toolMode: vscode.LanguageModelChatToolMode.Auto },
+        token,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      stream.markdown(`\n_File writing error: ${msg}_\n`);
+      return;
+    }
+
+    const textParts: vscode.LanguageModelTextPart[]     = [];
+    const toolCalls: vscode.LanguageModelToolCallPart[] = [];
+
+    for await (const chunk of response.stream) {
+      if (token.isCancellationRequested) break;
+      if (chunk instanceof vscode.LanguageModelTextPart) {
+        textParts.push(chunk);
+        if (chunk.value.trim()) stream.markdown(chunk.value);
+      } else if (chunk instanceof vscode.LanguageModelToolCallPart) {
+        toolCalls.push(chunk);
+      }
+    }
+
+    if (toolCalls.length === 0) break; // LLM finished — no more files to write
+
+    // ── Execute each write_file call ────────────────────────────────────────
+    const toolResults: vscode.LanguageModelToolResultPart[] = [];
+
+    for (const call of toolCalls) {
+      if (call.name !== 'write_file') continue;
+
+      const input   = call.input as { path?: string; content?: string };
+      const relPath = input.path?.trim() ?? '';
+      const content = input.content ?? '';
+
+      if (!relPath) {
+        toolResults.push(new vscode.LanguageModelToolResultPart(call.callId, [
+          new vscode.LanguageModelTextPart('Error: path is required'),
+        ]));
+        continue;
+      }
+
+      // Security: prevent path traversal — keep all writes inside workspace
+      const fileUri = vscode.Uri.joinPath(workspaceRoot, relPath);
+      if (!fileUri.fsPath.startsWith(workspaceRoot.fsPath)) {
+        toolResults.push(new vscode.LanguageModelToolResultPart(call.callId, [
+          new vscode.LanguageModelTextPart(`Rejected: ${relPath} is outside workspace`),
+        ]));
+        stream.markdown(`> ⚠️ **Rejected:** \`${relPath}\` (outside workspace)\n`);
+        continue;
+      }
+
+      try {
+        // Ensure parent directories exist, then write
+        const parentUri = vscode.Uri.joinPath(fileUri, '..');
+        await vscode.workspace.fs.createDirectory(parentUri);
+        await vscode.workspace.fs.writeFile(fileUri, new TextEncoder().encode(content));
+
+        stream.markdown(`> **Written:** \`${relPath}\`\n`);
+        stream.anchor(fileUri, relPath);
+        stream.markdown('\n');
+
+        toolResults.push(new vscode.LanguageModelToolResultPart(call.callId, [
+          new vscode.LanguageModelTextPart(
+            `Successfully wrote ${relPath} (${content.length} chars)`,
+          ),
+        ]));
+      } catch (writeErr) {
+        const msg = writeErr instanceof Error ? writeErr.message : String(writeErr);
+        stream.markdown(`> ❌ **Error writing** \`${relPath}\`: ${msg}\n`);
+        toolResults.push(new vscode.LanguageModelToolResultPart(call.callId, [
+          new vscode.LanguageModelTextPart(`Error writing ${relPath}: ${msg}`),
+        ]));
+      }
+    }
+
+    // Feed tool results back so the model can continue writing more files
+    messages.push(vscode.LanguageModelChatMessage.Assistant([...textParts, ...toolCalls]));
+    messages.push(vscode.LanguageModelChatMessage.User(toolResults));
+  }
+}
+
+// ============================================================================
 // Slash command handlers
 // ============================================================================
 
 async function handleSlashCommand(
   command: string,
   prompt: string,
+  model: vscode.LanguageModelChat,
   mcpClient: IBuddyClient,
   stream: vscode.ChatResponseStream,
   token: vscode.CancellationToken,
@@ -382,7 +576,7 @@ async function handleSlashCommand(
       );
       return;
     }
-    return runSparc(task, stream, token);
+    return runSparc(task, model, stream, token);
   }
 
   if (mcpClient.status !== 'ready') {
